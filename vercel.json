@@ -5,6 +5,9 @@
   "redirects": [
     { "source": "/apostille-review.html", "destination": "/services/apostille", "permanent": true },
     { "source": "/online-notary.html",    "destination": "/services/notary",    "permanent": true },
-    { "source": "/translation-intake.html", "destination": "/services/translation", "permanent": true }
+    { "source": "/translation-intake.html", "destination": "/services/translation", "permanent": true },
+
+    { "source": "/services/fingerprinting",        "destination": "/", "permanent": false },
+    { "source": "/services/fingerprinting/:path*", "destination": "/", "permanent": false }
   ]
 }

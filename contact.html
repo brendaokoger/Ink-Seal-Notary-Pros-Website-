@@ -120,6 +120,21 @@
         <p class="on-success-p">Thank you for contacting Ink &amp; Seal Notary Pros. We&rsquo;ll review your request and follow up using your preferred contact method.</p>
       </div>
 
+      <!-- Submission error — shown only when the backend did NOT confirm a
+           successful save (network failure, or a response reporting
+           failure). The form itself stays visible underneath; nothing
+           here clears any entered data. -->
+      <div class="ar-submit-error" id="ctcSubmitError" role="alert" aria-live="assertive" style="display:none">
+        <div class="ar-submit-error-inner">
+          <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" width="20" height="20" aria-hidden="true">
+            <circle cx="10" cy="10" r="8"/>
+            <line x1="10" y1="6" x2="10" y2="11"/>
+            <circle cx="10" cy="14" r=".6" fill="currentColor" stroke="none"/>
+          </svg>
+          <p id="ctcSubmitErrorText">We weren&rsquo;t able to send your request. Your information hasn&rsquo;t been lost — please try again, or contact us directly at <a href="tel:13129677696" class="ar-inline-link">(312) 967-7696</a>.</p>
+        </div>
+      </div>
+
       <!-- Form -->
       <form class="on-form" id="ctcForm" novalidate>
         <div class="on-card">
@@ -163,7 +178,6 @@
                 <option value="" disabled selected>Select an option</option>
                 <option value="Apostille Services">Apostille Services</option>
                 <option value="Online Notarization">Online Notarization</option>
-                <option value="Fingerprinting">Fingerprinting</option>
                 <option value="Certified Translation">Certified Translation</option>
                 <option value="I'm Not Sure">I&rsquo;m Not Sure</option>
                 <option value="Something Else">Something Else</option>
@@ -333,22 +347,34 @@
   <script src="js/main.js"></script>
 
   <!-- General inquiry form submit — reuses the site's existing
-       /api/submit-intake proxy (the same endpoint the apostille
-       intake form posts to) rather than standing up a second
-       intake system. The proxy accepts arbitrary field names and
-       logs a row to the same Google Sheet; formType distinguishes
-       these rows from full service intakes. Mirrors the apostille
-       form's forgiving behavior: the thank-you state is shown once
-       the request was attempted, even if the backend responds with
-       an error — only a genuine network failure blocks it. -->
+       /api/submit-intake proxy (the same endpoint the apostille/RON
+       intake forms post to) rather than standing up a second intake
+       system. formType: 'general-inquiry' is routed by Code.gs's
+       doPost() to handleContactSubmission(), which writes to its own
+       "Contact Submissions" tab (see the accompanying report). The
+       thank-you screen is shown ONLY on a confirmed backend save
+       (json.success === true && json.requestId) — same strict gating
+       as the Apostille/RON forms — not merely because the browser
+       attempted to submit. -->
   <script>
   (function () {
     'use strict';
-    var ctcForm      = document.getElementById('ctcForm');
-    var ctcSuccess   = document.getElementById('ctcSuccess');
-    var ctcSubmitBtn = ctcForm ? ctcForm.querySelector('button[type="submit"]') : null;
+    var ctcForm         = document.getElementById('ctcForm');
+    var ctcSuccess      = document.getElementById('ctcSuccess');
+    var ctcSubmitError  = document.getElementById('ctcSubmitError');
+    var ctcSubmitBtn    = ctcForm ? ctcForm.querySelector('button[type="submit"]') : null;
 
     if (!ctcForm) return;
+
+    function hideSubmitError() {
+      if (ctcSubmitError) ctcSubmitError.style.display = 'none';
+    }
+    function showSubmitError() {
+      if (ctcSubmitError) {
+        ctcSubmitError.style.display = '';
+        ctcSubmitError.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      }
+    }
 
     ctcForm.addEventListener('submit', function (e) {
       e.preventDefault();
@@ -362,6 +388,7 @@
       }
       if (!ctcForm.checkValidity()) { ctcForm.reportValidity(); return; }
 
+      hideSubmitError();
       if (ctcSubmitBtn) ctcSubmitBtn.disabled = true;
 
       var formObj = { formType: 'general-inquiry' };
@@ -381,11 +408,16 @@
         });
       })
       .then(function (json) {
-        if (json.success) {
-          console.log('[contact-form] Submission confirmed');
-        } else {
-          console.warn('[contact-form] Submission may not have saved:', json.error || JSON.stringify(json));
+        if (!json || json.success !== true || !json.requestId) {
+          // Backend responded, but did NOT confirm a successful save.
+          // Do not show the success screen; do not touch the form.
+          console.warn('[contact-form] Submission not confirmed:', json && (json.error || JSON.stringify(json.gasResponse || json)));
+          if (ctcSubmitBtn) ctcSubmitBtn.disabled = false;
+          showSubmitError();
+          return;
         }
+
+        console.log('[contact-form] Submission confirmed | request:', json.requestId);
         ctcForm.style.display = 'none';
         if (ctcSuccess) {
           ctcSuccess.classList.add('show');
@@ -394,8 +426,8 @@
       })
       .catch(function (err) {
         console.error('[contact-form] Network error:', err && err.message ? err.message : String(err));
-        alert('Unable to send your request right now. Please call or email us directly, or try again in a moment.');
         if (ctcSubmitBtn) ctcSubmitBtn.disabled = false;
+        showSubmitError();
       });
     });
   }());

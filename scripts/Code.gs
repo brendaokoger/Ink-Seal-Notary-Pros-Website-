@@ -9,6 +9,9 @@
 //                  - formType === 'ron'               -> handleRonSubmission()
 //                    (writes to the RON Requests tab in the SAME spreadsheet
 //                    as Apostille — see INK_SEAL_SPREADSHEET_ID below)
+//                  - formType === 'general-inquiry'    -> handleContactSubmission()
+//                    (writes to the Contact Submissions tab in the SAME
+//                    shared spreadsheet — see INK_SEAL_SPREADSHEET_ID below)
 //                  - everything else (default)         -> Apostille intake,
 //                    writes to the Apostille Intake tab (APOSTILLE_SHEET_NAME)
 //                    — THIS BRANCH IS UNCHANGED by the RON work below.
@@ -75,6 +78,29 @@ var APOSTILLE_SHEET_NAME = 'Apostille Intake';
 // APOSTILLE_SHEET_ID itself changes.
 var INK_SEAL_SPREADSHEET_ID = APOSTILLE_SHEET_ID;
 var RON_SHEET_NAME = 'RON Requests';
+
+// Contact Submissions — same shared spreadsheet, own tab. Lives alongside
+// RON for the same reason: a single "Ink & Seal Tracker" workbook rather
+// than a separate spreadsheet per form. Depends on the SAME
+// INK_SEAL_SPREADSHEET_ID being configured as RON/Apostille — there is no
+// way around that shared dependency, since it's one spreadsheet.
+var CONTACT_SHEET_NAME = 'Contact Submissions';
+var CONTACT_HEADERS = [
+  'Request ID',               'Submission Date/Time',   'Full Name',
+  'Email',                     'Phone',                  'Preferred Contact Method',
+  'Help Topic',                'Message',                 'Status'
+];
+var CONTACT_FIELD_MAP = {
+  'Request ID':               function (p, m) { return m.requestId;   },
+  'Submission Date/Time':     function (p, m) { return m.submittedAt; },
+  'Full Name':                 function (p)    { return p.fullName         || ''; },
+  'Email':                     function (p)    { return p.email            || ''; },
+  'Phone':                     function (p)    { return p.phone            || ''; },
+  'Preferred Contact Method':  function (p)    { return p.preferredContact || ''; },
+  'Help Topic':                function (p)    { return p.helpTopic        || ''; },
+  'Message':                   function (p)    { return p.message          || ''; },
+  'Status':                    function ()     { return 'New';                   }
+};
 
 // Translation Requests — separate tab in the same spreadsheet
 var TRANSLATION_SHEET_NAME = 'Translation Requests';
@@ -287,6 +313,13 @@ function doPost(e) {
     return handleRonSubmission(e);
   }
 
+  // Route the general Contact form. Checked with an EXACT match
+  // ('general-inquiry'), same reasoning as the RON check above — this can
+  // never accidentally intercept an Apostille/RON/Translation submission.
+  if (ep.formType && ep.formType.toLowerCase() === 'general-inquiry') {
+    return handleContactSubmission(e);
+  }
+
   try {
     if (!APOSTILLE_SHEET_ID || APOSTILLE_SHEET_ID === 'PASTE_NEW_APOSTILLE_SHEET_ID_HERE') {
       throw new Error('APOSTILLE_SHEET_ID is not configured — run createApostilleIntakeSheet() ' +
@@ -437,6 +470,62 @@ function handleRonSubmission(e) {
 
   } catch (err) {
     Logger.log('handleRonSubmission error: ' + err.toString());
+    return ContentService
+      .createTextOutput(JSON.stringify({ status: 'error', message: err.toString() }))
+      .setMimeType(ContentService.MimeType.JSON);
+  }
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// handleContactSubmission — receives the general Contact form's submissions,
+// routed here from doPost() when formType === 'general-inquiry'. Mirrors
+// handleRonSubmission's structure and reliability guarantees exactly (same
+// shared spreadsheet, lock-protected Request ID, real Date object, append-
+// by-header-name) — fully self-contained, never touches the Apostille, RON,
+// or Translation tabs. No file upload path exists for this form.
+//
+// Writes to the "Contact Submissions" tab inside the SAME spreadsheet as
+// Apostille/RON (INK_SEAL_SPREADSHEET_ID). Auto-created on first submission
+// if it doesn't exist yet, same idempotent pattern as createRonRequestsTab_.
+function handleContactSubmission(e) {
+  try {
+    if (!INK_SEAL_SPREADSHEET_ID || INK_SEAL_SPREADSHEET_ID === 'PASTE_NEW_APOSTILLE_SHEET_ID_HERE') {
+      throw new Error('INK_SEAL_SPREADSHEET_ID is not configured — set APOSTILLE_SHEET_ID at the top of Code.gs.');
+    }
+
+    var ss    = SpreadsheetApp.openById(INK_SEAL_SPREADSHEET_ID);
+    var sheet = ss.getSheetByName(CONTACT_SHEET_NAME);
+    if (!sheet) {
+      sheet = createContactSubmissionsTab_(ss);
+    }
+
+    var p = e.parameter;
+
+    Logger.log('=== handleContactSubmission called ===');
+    Logger.log('Spreadsheet ID : ' + INK_SEAL_SPREADSHEET_ID);
+    Logger.log('Worksheet      : ' + sheet.getName());
+    Logger.log('Rows before append: ' + sheet.getLastRow());
+
+    var submittedAt = new Date();
+    var requestId   = generateContactRequestId();
+    var fullName    = (p.fullName || '').trim();
+
+    var meta = { requestId: requestId, submittedAt: submittedAt };
+
+    var headers = getHeaders(sheet);
+    sheet.appendRow(headers.map(function (h) {
+      return CONTACT_FIELD_MAP.hasOwnProperty(h) ? CONTACT_FIELD_MAP[h](p, meta) : '';
+    }));
+
+    Logger.log('appendRow complete — row number: ' + sheet.getLastRow());
+    Logger.log('Contact Request: ' + requestId + ' | Name: ' + fullName);
+
+    return ContentService
+      .createTextOutput(JSON.stringify({ status: 'ok', requestId: requestId, order: requestId }))
+      .setMimeType(ContentService.MimeType.JSON);
+
+  } catch (err) {
+    Logger.log('handleContactSubmission error: ' + err.toString());
     return ContentService
       .createTextOutput(JSON.stringify({ status: 'error', message: err.toString() }))
       .setMimeType(ContentService.MimeType.JSON);
@@ -833,6 +922,64 @@ function createRonRequestsTab_(ss) {
   ronSetColumnFormat_(sheet, 'Estimated Total',            '$#,##0.00');
 
   return sheet;
+}
+
+// Internal builder for the Contact Submissions tab — same branded
+// formatting as createRonRequestsTab_ above, called by
+// handleContactSubmission()'s auto-create-on-first-use fallback. Callers
+// are responsible for checking the tab doesn't already exist first.
+function createContactSubmissionsTab_(ss) {
+  var sheet = ss.insertSheet(CONTACT_SHEET_NAME);
+  var numCols = CONTACT_HEADERS.length;
+
+  sheet.getRange(1, 1, 1, numCols).setValues([CONTACT_HEADERS]);
+  sheet.getRange(1, 1, 1, numCols)
+    .setBackground('#0B1829')
+    .setFontColor('#C49A4A')
+    .setFontWeight('bold')
+    .setFontSize(10)
+    .setVerticalAlignment('middle')
+    .setWrap(false);
+  sheet.setRowHeight(1, 36);
+  sheet.setFrozenRows(1);
+  sheet.getRange(1, 1, 1, numCols).createFilter();
+
+  var bandRule = SpreadsheetApp.newConditionalFormatRule()
+    .whenFormulaSatisfied('=MOD(ROW(),2)=0')
+    .setBackground('#F7F4EE')
+    .setRanges([sheet.getRange(2, 1, 1000, numCols)])
+    .build();
+  sheet.setConditionalFormatRules([bandRule]);
+
+  var widths = { 1:160, 2:160, 3:160, 4:200, 5:130, 6:170, 7:170, 8:320, 9:140 };
+  Object.keys(widths).forEach(function (col) {
+    sheet.setColumnWidth(Number(col), widths[col]);
+  });
+
+  contactAddDropdown_(sheet, 'Status', ['New', 'Reviewed', 'Replied', 'Closed']);
+
+  // Request ID must stay plain text — never auto-convert to a number
+  contactSetColumnFormat_(sheet, 'Request ID', '@');
+  contactSetColumnFormat_(sheet, 'Submission Date/Time', 'MM/dd/yyyy hh:mm a');
+
+  return sheet;
+}
+
+function contactAddDropdown_(sheet, colName, options) {
+  var col = CONTACT_HEADERS.indexOf(colName) + 1;
+  if (!col) return;
+  sheet.getRange(2, col, 1000, 1).setDataValidation(
+    SpreadsheetApp.newDataValidation()
+      .requireValueInList(options, true)
+      .setAllowInvalid(false)
+      .build()
+  );
+}
+
+function contactSetColumnFormat_(sheet, colName, format) {
+  var col = CONTACT_HEADERS.indexOf(colName) + 1;
+  if (!col) return;
+  sheet.getRange(2, col, 1000, 1).setNumberFormat(format);
 }
 
 // RON-specific equivalents of addDropdown()/setColumnFormat() further down
@@ -1620,6 +1767,26 @@ function generateRonRequestId() {
     var seq = parseInt(props.getProperty(key) || '0', 10) + 1;
     props.setProperty(key, String(seq));
     return 'IS-RON-' + ymd + '-' + String(seq).padStart(4, '0');
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+// Generates IS-GEN-YYYYMMDD-XXXX for the general Contact form. Same
+// concurrency-safe principle (LockService + a date-scoped PropertiesService
+// counter) as generateRequestId()/generateRonRequestId(), with its own
+// independent property-key namespace ('genReqSeq_').
+function generateContactRequestId() {
+  var lock = LockService.getScriptLock();
+  lock.waitLock(10000);
+  try {
+    var tz  = Session.getScriptTimeZone();
+    var ymd = Utilities.formatDate(new Date(), tz, 'yyyyMMdd');
+    var props = PropertiesService.getScriptProperties();
+    var key = 'genReqSeq_' + ymd;
+    var seq = parseInt(props.getProperty(key) || '0', 10) + 1;
+    props.setProperty(key, String(seq));
+    return 'IS-GEN-' + ymd + '-' + String(seq).padStart(4, '0');
   } finally {
     lock.releaseLock();
   }
