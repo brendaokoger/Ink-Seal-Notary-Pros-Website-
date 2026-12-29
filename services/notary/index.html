@@ -82,9 +82,9 @@
           <div class="ar-whats-next">
             <p class="ar-whats-next-title">What Happens Next</p>
             <ol class="ar-whats-next-list">
-              <li>Ink &amp; Seal reviews the request and documents.</li>
-              <li>The customer receives a secure remote notarization invitation.</li>
-              <li>The customer completes the platform&rsquo;s required identity verification and payment.</li>
+              <li>Ink &amp; Seal reviews the request.</li>
+              <li>The customer receives a secure BlueNotary invitation by email.</li>
+              <li>The customer uploads documents and completes BlueNotary&rsquo;s required identity verification and payment.</li>
               <li>The customer joins the live online notarization session.</li>
             </ol>
           </div>
@@ -97,22 +97,6 @@
               </svg>
             </span>
             <p>Please monitor the email address provided in this request for your invitation and next-step instructions.</p>
-          </div>
-
-          <!-- Shown only if the intake row saved (Request ID above is
-               already valid) but the background Drive upload subsequently
-               failed. Retrying reuses the SAME Request ID — it never
-               creates another RON request. -->
-          <div class="ar-upload-issue" id="ronUploadIssue" style="display:none">
-            <div class="ar-info-card-head">
-              <span class="ar-info-card-icon" aria-hidden="true">
-                <svg viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" width="16" height="16"><circle cx="9" cy="9" r="7"/><line x1="9" y1="5.5" x2="9" y2="6.5"/><line x1="9" y1="8" x2="9" y2="12.5"/></svg>
-              </span>
-              <h3 class="ar-info-card-title">Document Upload Issue</h3>
-            </div>
-            <p>Your request was received and your Request ID above is valid. We weren&rsquo;t able to upload your documents automatically. You can retry below, or email them to <a href="mailto:support@inkandsealpros.com" class="ar-inline-link">support@inkandsealpros.com</a> and reference your Request ID.</p>
-            <button type="button" class="btn-premium" id="ronRetryUploadBtn">Retry Upload</button>
-            <p class="ar-upload-issue-status" id="ronRetryUploadStatus" style="display:none"></p>
           </div>
 
         </div>
@@ -133,42 +117,27 @@
         </div>
       </div>
 
-      <p class="form-intro-text" id="ronIntroText">Complete the secure form below. Our team will review your information and contact you with next steps. Remote Online Notarization is available nationwide for eligible signers and documents, subject to applicable state requirements.</p>
+      <p class="form-intro-text" id="ronIntroText">Complete the secure form below. Our team will review your request and send a secure BlueNotary invitation to the email address you provide, with next steps for identity verification, document upload, and your notarization session. Remote Online Notarization is available nationwide for eligible signers and documents, subject to applicable state requirements.</p>
 
       <!-- FORM
            Field-name reference:
              fullName, email, phone, signerState, preferredContactMethod  (Step 1)
              documentType, numDocs, sealCount, signerCount, addlSignersCount,
              additionalSigner{N}Name/Email, witnessRequired, notes          (Step 2)
-             uploadedFileCount (files themselves go to Google Drive via
-             /api/upload-to-drive, NOT through this form — see Step 3)      (Step 3)
+             (Step 3 is informational only — no fields; BlueNotary collects
+             documents/ID after this request is reviewed, not this form)
              asapPreferred, appointmentDate, appointmentTime, timezone      (Step 4)
              estimatedTotal, ronTermsAck                                   (Step 5)
 
-           PRIMARY submission target is now /api/submit-intake -> Google
-           Apps Script -> the "RON Requests" tab (same spreadsheet as
-           Apostille). Formspree below is kept configured and still
-           receives a best-effort copy of every CONFIRMED submission
-           (fired only after the Apps Script save succeeds) so nothing
-           currently depending on Formspree notifications loses them
-           during this transition — but Formspree's response no longer
-           gates the success screen, Request ID, or Drive upload. See the
-           submit handler and the accompanying report for exactly when
-           it's safe to remove the Formspree call entirely. -->
-      <form class="on-form" id="onForm"
-            action="https://formspree.io/f/mpqnojvj"
-            method="POST"
-            novalidate>
+           Submission target is /api/submit-intake -> Google Apps Script ->
+           the "RON Requests" worksheet (new independently-configured
+           spreadsheet — see the accompanying report). No Formspree
+           secondary copy: that stopgap is retired now that Code.gs sends
+           its own internal (orders@) and customer-facing confirmation
+           emails directly through Zoho Mail. -->
+      <form class="on-form" id="onForm" novalidate>
 
-        <!-- Formspree subject — kept for the best-effort secondary
-             Formspree copy (see submit handler); no longer the primary
-             submission target. -->
-        <input type="hidden" name="_subject" value="New Online Notarization Request — Ink &amp; Seal Notary Pros" />
-
-        <!-- Routes this submission to handleRonSubmission() in Code.gs
-             (doPost checks formType === 'ron' before falling through to
-             the Apostille branch) — does not affect the Formspree copy,
-             which ignores unrecognized fields. -->
+        <!-- Routes this submission to handleRonSubmission() in Code.gs. -->
         <input type="hidden" name="formType" value="ron" />
 
         <!-- Calculator's final total — written by updateEstimate() (same
@@ -176,11 +145,6 @@
              the Review step is the exact number that gets submitted and
              stored. -->
         <input type="hidden" id="estimatedTotalField" name="estimatedTotal" value="25" />
-
-        <!-- File count at submit time — lets the backend derive "Documents
-             Provided Later" without waiting on the separate, independent
-             Drive-upload call (see attemptRonDriveUpload()). -->
-        <input type="hidden" id="ronUploadedFileCountField" name="uploadedFileCount" value="0" />
 
         <!-- ══ STEP 1: Your Information ══ -->
         <div class="ms-step" id="step1" data-step="1">
@@ -372,50 +336,29 @@
 
         </div>
 
-        <!-- ══ STEP 3: Upload Documents ══ -->
+        <!-- ══ STEP 3: Your Documents ══
+             No upload here, intentionally. BlueNotary — not this website —
+             collects your documents, verifies your identity, captures
+             signatures, and holds the session recording and notarial
+             record once your request is reviewed and your invitation is
+             sent. This avoids storing a second, duplicate copy of
+             sensitive notarization documents in our own Drive. -->
         <div class="ms-step" id="step3" data-step="3" style="display:none">
 
           <div class="ar-step-hdr">
             <span class="ar-step-hdr-eyebrow">Step 3 of 5</span>
-            <h2 class="ar-step-hdr-title">Upload Documents</h2>
-            <p class="ar-step-hdr-desc">Uploading your document(s) now lets us review them before creating your remote notarization session.</p>
+            <h2 class="ar-step-hdr-title">Your Documents</h2>
+            <p class="ar-step-hdr-desc">Here&rsquo;s what happens with your documents after you submit this request.</p>
           </div>
 
           <div class="on-card">
             <div class="on-card-head">
               <span class="on-card-num" aria-hidden="true">3</span>
-              <h2 class="on-card-title">Document Upload</h2>
+              <h2 class="on-card-title">Document Collection &amp; Notarization</h2>
             </div>
 
-            <p class="ar-field-helper" style="margin-bottom:18px">Optional, but recommended — you may also bring your documents to your live session instead.</p>
-
-            <!-- No `name` attribute — same reasoning as the Apostille
-                 form's dropzone: files are uploaded through the Google
-                 Apps Script Drive endpoint (see attemptRonDriveUpload())
-                 as a separate, independent call, NOT through this form's
-                 own submission, so they must never ride along in either
-                 the Formspree POST or the /api/submit-intake JSON body. -->
-            <div class="ar-dropzone" id="ronDropzone" role="region" aria-label="Document upload area">
-              <input type="file" id="ronDocInput"
-                     accept=".pdf,.doc,.docx,.jpg,.jpeg,.png,application/pdf,application/msword,application/vnd.openxmlformats-officedocument.wordprocessingml.document,image/jpeg,image/png"
-                     multiple class="ar-dropzone-input" tabindex="-1" />
-              <div class="ar-dropzone-body">
-                <div class="ar-dropzone-icon" aria-hidden="true">
-                  <svg viewBox="0 0 48 48" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" width="52" height="52">
-                    <rect x="6" y="8" width="36" height="32" rx="5"/>
-                    <line x1="24" y1="30" x2="24" y2="18"/>
-                    <polyline points="17,24 24,17 31,24"/>
-                    <line x1="16" y1="34" x2="32" y2="34"/>
-                  </svg>
-                </div>
-                <p class="ar-dropzone-title">Drop your documents here</p>
-                <p class="ar-dropzone-sub">or <span class="ar-dropzone-browse">browse files</span></p>
-                <p class="ar-dropzone-hint">PDF, Word, JPG, PNG &middot; Up to 10 files, 10&nbsp;MB each (30&nbsp;MB total)</p>
-              </div>
-            </div>
-
-            <p class="ar-upload-count" id="ronFileSizeError" role="alert" style="display:none; color:#9a1c1c"></p>
-            <div class="ar-file-list" id="ronFileList" aria-live="polite"></div>
+            <p class="ar-field-helper">This request form does not collect your documents. Once we review your request, we&rsquo;ll send you a secure invitation through <strong>BlueNotary</strong>, our Remote Online Notarization platform. You&rsquo;ll upload your documents, complete identity verification, and sign directly within BlueNotary&rsquo;s secure session — your documents, ID, and session recording are held there, not on this website.</p>
+            <p class="ar-field-helper" style="margin-top:12px">You don&rsquo;t need to attach anything here — the document details you provided in the previous step are all we need to prepare your request.</p>
           </div>
 
           <div class="ms-nav">
@@ -532,11 +475,6 @@
               <div class="ar-review-row"><span class="ar-review-label">Additional Signers</span><span class="ar-review-value" id="revSigners">&mdash;</span></div>
               <div class="ar-review-row"><span class="ar-review-label">Witness</span><span class="ar-review-value" id="revWitness">&mdash;</span></div>
               <div class="ar-review-row" id="revNotesRow" style="display:none"><span class="ar-review-label">Notes</span><span class="ar-review-value" id="revNotes">&mdash;</span></div>
-            </div>
-
-            <div class="ar-review-group">
-              <p class="ar-review-group-title">Documents</p>
-              <div class="ar-review-row"><span class="ar-review-label">Uploaded</span><span class="ar-review-value" id="revUploads">&mdash;</span></div>
             </div>
 
             <div class="ar-review-group ar-review-group--last">
@@ -771,7 +709,7 @@
       /* ── Multi-step navigation ── */
       var TOTAL_STEPS = 5;
       var currentStep = 1;
-      var STEP_NAMES = ['', 'Your Information', 'Document Details', 'Upload Documents', 'Appointment Preference', 'Review & Submit'];
+      var STEP_NAMES = ['', 'Your Information', 'Document Details', 'Your Documents', 'Appointment Preference', 'Review & Submit'];
 
       function setRequired(el, isRequired) {
         if (!el) return;
@@ -897,155 +835,6 @@
       if (addlSignersCountEl) addlSignersCountEl.addEventListener('change', rebuildSignerFields);
       updateAddlSigners();
 
-      /* ── Step 3: document upload (dropzone, accumulate, remove) ──
-         Files are kept in a real, named <input type="file" multiple> so
-         the browser's normal multipart/form-data submission carries them
-         to Formspree with the rest of the form — no separate upload
-         endpoint needed for this step. Since native file inputs can't
-         "add to" an existing selection on their own, a DataTransfer object
-         is used to keep the input's real .files list in sync with the
-         accumulated selection shown to the customer (same accumulate/
-         remove UX as the Apostille form's dropzone, adapted here to also
-         populate a submitted field rather than being upload-only). */
-      var ronSelectedFiles = [];
-      var ronDropzone = document.getElementById('ronDropzone');
-      var ronDocInput = document.getElementById('ronDocInput');
-      var ronFileList = document.getElementById('ronFileList');
-      var ronFileSizeError = document.getElementById('ronFileSizeError');
-      var MAX_RON_FILES = 10;
-      var MAX_RON_FILE_SIZE_BYTES = 10 * 1024 * 1024; // 10 MB per file
-      // Combined raw size across all files — kept well under /api/upload-to-drive's
-      // 50 MB request-body limit once base64 (~33% overhead) is applied.
-      var MAX_RON_TOTAL_SIZE_BYTES = 30 * 1024 * 1024; // 30 MB total
-
-      function ronSelectedTotalSize() {
-        var total = 0;
-        for (var k = 0; k < ronSelectedFiles.length; k++) total += ronSelectedFiles[k].size;
-        return total;
-      }
-
-      function formatFileSize(bytes) {
-        if (bytes < 1024) return bytes + ' B';
-        if (bytes < 1024 * 1024) return (bytes / 1024).toFixed(0) + ' KB';
-        return (bytes / (1024 * 1024)).toFixed(1) + ' MB';
-      }
-
-      function syncRonFileInput() {
-        if (!ronDocInput || typeof DataTransfer === 'undefined') return;
-        var dt = new DataTransfer();
-        ronSelectedFiles.forEach(function (f) { dt.items.add(f); });
-        ronDocInput.files = dt.files;
-      }
-
-      function renderRonFileList() {
-        if (!ronFileList) return;
-        ronFileList.innerHTML = '';
-
-        ronSelectedFiles.forEach(function (file, idx) {
-          var item = document.createElement('div');
-          item.className = 'ar-file-item';
-
-          var icon = document.createElement('div');
-          icon.className = 'ar-file-item-icon';
-          icon.setAttribute('aria-hidden', 'true');
-          icon.innerHTML = '<svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" width="18" height="18"><path d="M12 2H6a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h8a2 2 0 0 0 2-2V8z"/><polyline points="12 2 12 8 18 8"/></svg>';
-
-          var info = document.createElement('div');
-          info.className = 'ar-file-item-info';
-          var nameSpan = document.createElement('span');
-          nameSpan.className = 'ar-file-item-name';
-          nameSpan.textContent = file.name;
-          var sizeSpan = document.createElement('span');
-          sizeSpan.className = 'ar-file-item-size';
-          sizeSpan.textContent = formatFileSize(file.size);
-          info.appendChild(nameSpan);
-          info.appendChild(sizeSpan);
-
-          var removeBtn = document.createElement('button');
-          removeBtn.type = 'button';
-          removeBtn.className = 'ar-file-item-remove';
-          removeBtn.setAttribute('aria-label', 'Remove ' + file.name);
-          removeBtn.addEventListener('click', function () {
-            ronSelectedFiles.splice(idx, 1);
-            if (ronFileSizeError) ronFileSizeError.style.display = 'none';
-            syncRonFileInput();
-            renderRonFileList();
-          });
-          removeBtn.innerHTML = '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" width="13" height="13"><line x1="3" y1="3" x2="13" y2="13"/><line x1="13" y1="3" x2="3" y2="13"/></svg>';
-
-          item.appendChild(icon);
-          item.appendChild(info);
-          item.appendChild(removeBtn);
-          ronFileList.appendChild(item);
-        });
-
-        if (ronSelectedFiles.length > 0) {
-          var countLine = document.createElement('p');
-          var isFull = ronSelectedFiles.length >= MAX_RON_FILES;
-          countLine.className = 'ar-upload-count' + (isFull ? ' ar-upload-count--full' : '');
-          countLine.textContent = ronSelectedFiles.length + ' of ' + MAX_RON_FILES + ' file' +
-            (ronSelectedFiles.length !== 1 ? 's' : '') + ' added' + (isFull ? ' — maximum reached' : '');
-          ronFileList.appendChild(countLine);
-        }
-        if (ronDropzone) ronDropzone.classList.toggle('ar-dropzone--full', ronSelectedFiles.length >= MAX_RON_FILES);
-      }
-
-      function addRonFiles(fileList) {
-        var oversized = [];
-        var overTotal = false;
-        var runningTotal = ronSelectedTotalSize();
-        for (var i = 0; i < fileList.length; i++) {
-          if (ronSelectedFiles.length >= MAX_RON_FILES) break;
-          var f = fileList[i];
-          if (f.size > MAX_RON_FILE_SIZE_BYTES) { oversized.push(f.name); continue; }
-          if (runningTotal + f.size > MAX_RON_TOTAL_SIZE_BYTES) { overTotal = true; continue; }
-          var exists = false;
-          for (var j = 0; j < ronSelectedFiles.length; j++) {
-            if (ronSelectedFiles[j].name === f.name && ronSelectedFiles[j].size === f.size) { exists = true; break; }
-          }
-          if (!exists) { ronSelectedFiles.push(f); runningTotal += f.size; }
-        }
-        if (ronFileSizeError) {
-          if (oversized.length > 0) {
-            ronFileSizeError.textContent = (oversized.length === 1 ? oversized[0] + ' exceeds' : oversized.length + ' files exceed') +
-              ' the 10 MB per-file limit and ' + (oversized.length === 1 ? 'was' : 'were') + ' not added.';
-            ronFileSizeError.style.display = '';
-          } else if (overTotal) {
-            ronFileSizeError.textContent = 'Adding that file would exceed the 30 MB total upload limit. Remove a file or provide the rest by email or at your session.';
-            ronFileSizeError.style.display = '';
-          } else {
-            ronFileSizeError.style.display = 'none';
-          }
-        }
-        syncRonFileInput();
-        renderRonFileList();
-      }
-
-      if (ronDocInput) {
-        ronDocInput.addEventListener('change', function () {
-          if (this.files) addRonFiles(this.files);
-        });
-      }
-      if (ronDropzone) {
-        ronDropzone.addEventListener('click', function (e) {
-          if (ronDropzone.classList.contains('ar-dropzone--full')) return;
-          if (e.target.closest('.ar-file-item-remove')) return;
-          if (ronDocInput) ronDocInput.click();
-        });
-        ronDropzone.addEventListener('dragover', function (e) {
-          e.preventDefault();
-          if (!ronDropzone.classList.contains('ar-dropzone--full')) ronDropzone.classList.add('ar-dropzone--drag');
-        });
-        ronDropzone.addEventListener('dragleave', function (e) {
-          if (!ronDropzone.contains(e.relatedTarget)) ronDropzone.classList.remove('ar-dropzone--drag');
-        });
-        ronDropzone.addEventListener('drop', function (e) {
-          e.preventDefault();
-          ronDropzone.classList.remove('ar-dropzone--drag');
-          if (e.dataTransfer && e.dataTransfer.files) addRonFiles(e.dataTransfer.files);
-        });
-      }
-
       /* ── Step 4: "As Soon As Possible" toggle ── */
       var ronAsapEl      = document.getElementById('ronAsap');
       var ronDateTimeWrap= document.getElementById('ronDateTimeWrap');
@@ -1161,10 +950,6 @@
           notesRow.style.display = 'none';
         }
 
-        setRev('revUploads', ronSelectedFiles.length > 0
-          ? (ronSelectedFiles.length + (ronSelectedFiles.length === 1 ? ' file selected' : ' files selected'))
-          : 'None provided — will bring to session');
-
         if (ronAsapEl && ronAsapEl.checked) {
           setRev('revAppointment', 'As soon as possible');
         } else {
@@ -1177,22 +962,19 @@
         setRev('revTimezone', tzLabel);
       }
 
-      /* ── Form submit — reliability-first, GAS is now the PRIMARY,
+      /* ── Form submit — reliability-first. GAS is the PRIMARY,
          authoritative save. The branded success screen and Request ID
          are shown ONLY after /api/submit-intake -> Google Apps Script
-         confirms a real row was saved to the RON Requests tab
+         confirms a real row was saved to the RON Requests worksheet
          (json.success && json.requestId) — never merely because the
          browser attempted to submit. Any other outcome — a network
          failure, or a response that came back but reported failure —
          leaves the form fully visible with everything the customer
          entered still intact, shows a clear error, and lets them retry.
-         Formspree is fired as a SECONDARY, best-effort, non-blocking
-         copy only AFTER a confirmed GAS save (see submitToFormspreeBestEffort_
-         below) — its outcome never affects the success screen, the
-         Request ID, or the Drive upload. This is the "keep Formspree
-         configured, don't let it gate anything" transition state
-         described in the report; once the GAS path has been verified
-         live, that secondary call can be removed. ── */
+         No Drive upload and no Formspree secondary copy here — this form
+         has no document upload (see Step 3) and Code.gs now sends its
+         own internal/customer confirmation emails directly via Zoho
+         Mail, so there's nothing left for Formspree to back up. ── */
       var form         = document.getElementById('onForm');
       var success      = document.getElementById('onSuccess');
       var introText    = document.getElementById('ronIntroText');
@@ -1200,12 +982,7 @@
       var submitErrorText = document.getElementById('ronSubmitErrorText');
       var ronRequestIdWrap  = document.getElementById('ronRequestIdWrap');
       var ronRequestIdValue = document.getElementById('ronRequestIdValue');
-      var ronUploadIssue    = document.getElementById('ronUploadIssue');
-      var ronRetryUploadBtn = document.getElementById('ronRetryUploadBtn');
-      var ronRetryStatus    = document.getElementById('ronRetryUploadStatus');
       var isSubmitting  = false;
-      var lastRonRequestId = null;
-      var lastRonFullName  = null;
 
       function hideSubmitError() {
         if (submitError) submitError.style.display = 'none';
@@ -1216,91 +993,6 @@
           submitError.style.display = '';
           submitError.scrollIntoView({ behavior: 'smooth', block: 'center' });
         }
-      }
-
-      // Best-effort, fire-and-forget secondary copy to Formspree — never
-      // awaited by the submit handler, never shown to the customer,
-      // failures only logged. Only called after a CONFIRMED GAS save, so
-      // Formspree never receives a notification for a request that
-      // didn't actually make it into the RON Requests tab.
-      function submitToFormspreeBestEffort_(formObj) {
-        try {
-          var data = new FormData();
-          Object.keys(formObj).forEach(function (k) { data.append(k, formObj[k]); });
-          if (formObj.email) data.append('_replyto', formObj.email);
-          fetch('https://formspree.io/f/mpqnojvj', {
-            method: 'POST', body: data, headers: { 'Accept': 'application/json' }
-          }).then(function (r) {
-            console.log('[ron-form] Formspree secondary copy:', r.ok ? 'ok' : 'non-ok (' + r.status + ')');
-          }).catch(function (err) {
-            console.warn('[ron-form] Formspree secondary copy failed (non-blocking):', err && err.message ? err.message : String(err));
-          });
-        } catch (err) {
-          console.warn('[ron-form] Formspree secondary copy setup failed (non-blocking):', err && err.message ? err.message : String(err));
-        }
-      }
-
-      // Converts the currently-selected RON files to base64 and posts them
-      // to /api/upload-to-drive with the confirmed Request ID as
-      // orderNumber. Shared by the initial post-submit attempt and the
-      // "Retry Upload" button — both need identical logic, and neither
-      // ever generates a new Request ID (the existing one is always
-      // reused), so a retry can never create a duplicate RON request.
-      function attemptRonDriveUpload(requestId, nameVal) {
-        if (ronSelectedFiles.length === 0) {
-          console.log('[ron-form] No files selected — skipping Drive upload');
-          return Promise.resolve({ success: true, skipped: true });
-        }
-        console.log('[ron-form] Starting Drive upload |', ronSelectedFiles.length, 'file(s) | request:', requestId);
-        return Promise.all(ronSelectedFiles.map(function (f) {
-          return new Promise(function (resolve, reject) {
-            var reader = new FileReader();
-            reader.onload = function () { resolve({ name: f.name, data: reader.result }); };
-            reader.onerror = reject;
-            reader.readAsDataURL(f);
-          });
-        }))
-        .then(function (b64files) {
-          var payload = JSON.stringify({ clientName: nameVal, orderNumber: requestId, files: b64files });
-          return fetch('/api/upload-to-drive', {
-            method: 'POST', headers: { 'Content-Type': 'application/json' }, body: payload
-          });
-        })
-        .then(function (r) {
-          return r.text().then(function (text) {
-            try { return JSON.parse(text); } catch (_) { return { success: false, error: text.slice(0, 300) }; }
-          });
-        })
-        .then(function (drv) {
-          if (drv.success) {
-            console.log('[ron-form] Drive upload complete | folder:', drv.folderLink, '| files:', drv.uploadCount,
-                        drv.skipped && drv.skipped.length ? ('| skipped: ' + drv.skipped.join(', ')) : '');
-          } else {
-            console.warn('[ron-form] Drive upload failed:', drv.error);
-          }
-          return drv;
-        })
-        .catch(function (err) {
-          console.warn('[ron-form] Drive upload network error:', err && err.message ? err.message : String(err));
-          return { success: false, error: err && err.message ? err.message : String(err) };
-        });
-      }
-
-      if (ronRetryUploadBtn) {
-        ronRetryUploadBtn.addEventListener('click', function () {
-          if (!lastRonRequestId) return;
-          ronRetryUploadBtn.disabled = true;
-          if (ronRetryStatus) { ronRetryStatus.style.display = ''; ronRetryStatus.textContent = 'Retrying upload…'; }
-          attemptRonDriveUpload(lastRonRequestId, lastRonFullName).then(function (drv) {
-            ronRetryUploadBtn.disabled = false;
-            if (drv.success) {
-              if (ronUploadIssue) ronUploadIssue.style.display = 'none';
-              if (ronRetryStatus) ronRetryStatus.style.display = 'none';
-            } else if (ronRetryStatus) {
-              ronRetryStatus.textContent = 'Retry failed — please email your documents to support@inkandsealpros.com, referencing your Request ID.';
-            }
-          });
-        });
       }
 
       if (form && success) {
@@ -1314,16 +1006,8 @@
           var submitBtn = form.querySelector('button[type="submit"]');
           if (submitBtn) submitBtn.disabled = true;
 
-          var fileCountEl = document.getElementById('ronUploadedFileCountField');
-          if (fileCountEl) fileCountEl.value = ronSelectedFiles.length;
-
-          var nameInput = form.querySelector('[name="fullName"]');
-          var nameVal   = nameInput ? nameInput.value.trim() : 'Client';
-
           // Collect all form fields into a plain object for JSON transport
-          // to /api/submit-intake -> Google Apps Script. The file input has
-          // no `name` attribute (see Step 3 markup) so files are never
-          // part of this payload.
+          // to /api/submit-intake -> Google Apps Script.
           var formObj = {};
           var fd = new FormData(form);
           fd.forEach(function (value, key) { formObj[key] = value; });
@@ -1352,8 +1036,6 @@
             }
 
             console.log('[ron-form] Submission confirmed | request:', json.requestId);
-            lastRonRequestId = json.requestId;
-            lastRonFullName  = nameVal;
 
             // ── Confirmed save — now, and only now, show the success screen ──
             form.style.display = 'none';
@@ -1362,21 +1044,6 @@
             if (ronRequestIdWrap)  ronRequestIdWrap.style.display = '';
             success.classList.add('show');
             success.scrollIntoView({ behavior: 'smooth', block: 'start' });
-
-            // ── Secondary, best-effort Formspree copy — independent of
-            // the confirmed save above, never affects what the customer sees. ──
-            submitToFormspreeBestEffort_(formObj);
-
-            // ── Google Drive upload — independent of intake success. Its
-            // own failure never hides the confirmation already shown; it
-            // surfaces as a separate, honest sub-notice with a retry
-            // mechanism that reuses the SAME Request ID (never creates a
-            // second RON request). ──
-            attemptRonDriveUpload(json.requestId, nameVal).then(function (drv) {
-              if (!drv.success && !drv.skipped && ronUploadIssue) {
-                ronUploadIssue.style.display = '';
-              }
-            });
           })
           .catch(function (err) {
             // Genuine network error — can't reach /api/submit-intake at all

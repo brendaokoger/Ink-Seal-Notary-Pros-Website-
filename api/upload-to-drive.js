@@ -1,9 +1,11 @@
 // Vercel serverless function — forwards client files to Google Apps Script for Drive storage
 // Browser → /api/upload-to-drive → Google Apps Script (handleFileUpload) → Google Drive
 //
-// GAS creates:  Ink & Seal Notary Pros / Apostille Requests / [Request ID] / file.pdf
-// GAS then writes the folder URL back to the "Upload Folder / File Link" column
-// in the Apostille Intake Tracker spreadsheet (matched by Request ID).
+// GAS creates:  Ink & Seal Notary Pros / Apostille Requests (or Translation
+// Requests) / [Request ID] / file.pdf — RON never calls this endpoint; its
+// documents are collected by BlueNotary, not stored here.
+// GAS then writes the folder URL back to the matching column in the
+// Business Operations spreadsheet (matched by Request ID).
 //
 // /api/submit-intake (text fields) and this function (files) are independent calls.
 // The success screen is shown after submit-intake succeeds; this runs in the background.
