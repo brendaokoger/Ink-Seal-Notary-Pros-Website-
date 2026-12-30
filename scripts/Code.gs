@@ -138,12 +138,23 @@ function getZohoAccessToken_(cfg) {
 // No attachment parameter exists on purpose — callers must never attach
 // documents, ID images, or other confidential material to an automated
 // email (see the report / privacy policy for why).
+//
+// opts.service / opts.requestId / opts.notificationType are optional, but
+// every call site in this file passes them — they're used only to write a
+// row to the "Notification Log" tab (see logNotification_ below) so every
+// send attempt, success or failure, is recorded somewhere a human can audit
+// it. Logging failure never affects the send's own return value.
 function sendZohoMail_(toAddress, subject, bodyHtml, opts) {
   opts = opts || {};
+  var logService = opts.service || 'Unknown';
+  var logRequestId = opts.requestId || '';
+  var logType = opts.notificationType || subject;
+
   try {
     var cfg = getZohoConfig_();
     if (!cfg.clientId || !cfg.clientSecret || !cfg.refreshToken || !cfg.accountId) {
       Logger.log('sendZohoMail_: Zoho Mail is not configured (missing Script Properties) — skipping send to ' + toAddress);
+      logNotification_(logService, logRequestId, logType, toAddress, subject, 'Skipped', 'Zoho Mail not configured');
       return { success: false, error: 'Zoho Mail not configured' };
     }
     var accessToken = getZohoAccessToken_(cfg);
@@ -164,14 +175,149 @@ function sendZohoMail_(toAddress, subject, bodyHtml, opts) {
       muteHttpExceptions: true
     });
     var code = resp.getResponseCode();
-    if (code >= 200 && code < 300) return { success: true };
+    if (code >= 200 && code < 300) {
+      logNotification_(logService, logRequestId, logType, toAddress, subject, 'Sent', '');
+      return { success: true };
+    }
 
     Logger.log('sendZohoMail_: Zoho API returned ' + code + ' — ' + resp.getContentText());
+    logNotification_(logService, logRequestId, logType, toAddress, subject, 'Failed', 'Zoho API ' + code);
     return { success: false, error: 'Zoho API ' + code };
   } catch (err) {
     Logger.log('sendZohoMail_ error: ' + err.toString());
+    logNotification_(logService, logRequestId, logType, toAddress, subject, 'Failed', err.toString());
     return { success: false, error: err.toString() };
   }
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// NOTIFICATION LOG — one shared, append-only tab ("Notification Log") that
+// records every notification attempt across RON, Apostille, and Translation:
+// timestamp, service, Request ID, notification type, recipient, subject,
+// result (Sent/Failed/Skipped), and any error. Never blocks a send — a
+// logging failure is only logged to the execution log (Logger.log), never
+// thrown back to the caller.
+// ─────────────────────────────────────────────────────────────────────────────
+var NOTIFICATION_LOG_SHEET_NAME = 'Notification Log';
+var NOTIFICATION_LOG_HEADERS = [
+  'Timestamp', 'Service', 'Request ID', 'Notification Type',
+  'Recipient', 'Subject', 'Result', 'Error'
+];
+
+function logNotification_(service, requestId, notificationType, recipient, subject, result, error) {
+  try {
+    var ssId  = getBusinessOpsSpreadsheetId_();
+    var ss    = SpreadsheetApp.openById(ssId);
+    var sheet = ss.getSheetByName(NOTIFICATION_LOG_SHEET_NAME);
+    if (!sheet) sheet = createNotificationLogTab_(ss);
+    sheet.appendRow([new Date(), service, requestId, notificationType, recipient, subject, result, error || '']);
+  } catch (err) {
+    Logger.log('logNotification_ error (non-blocking): ' + err.toString());
+  }
+}
+
+function createNotificationLogTab_(ss) {
+  var sheet = ss.insertSheet(NOTIFICATION_LOG_SHEET_NAME);
+  var numCols = NOTIFICATION_LOG_HEADERS.length;
+
+  sheet.getRange(1, 1, 1, numCols).setValues([NOTIFICATION_LOG_HEADERS]);
+  sheet.getRange(1, 1, 1, numCols)
+    .setBackground('#0B1829').setFontColor('#C49A4A').setFontWeight('bold')
+    .setFontSize(10).setVerticalAlignment('middle').setWrap(false);
+  sheet.setRowHeight(1, 36);
+  sheet.setFrozenRows(1);
+  sheet.getRange(1, 1, 1, numCols).createFilter();
+
+  var widths = [160, 180, 170, 200, 220, 300, 90, 260];
+  widths.forEach(function (w, i) { sheet.setColumnWidth(i + 1, w); });
+  sheet.getRange(2, 1, 1000, 1).setNumberFormat('MM/dd/yyyy hh:mm a');
+
+  return sheet;
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// BRANDED EMAIL TEMPLATE — shared wrapper so every notification across RON,
+// Apostille, and Translation looks consistently like Ink & Seal Notary Pros,
+// always shows the customer's name and Request ID, and never needs that
+// boilerplate repeated by hand in each template below.
+// ─────────────────────────────────────────────────────────────────────────────
+function brandedEmailBody_(requestId, innerHtml) {
+  return '<div style="font-family:Georgia,\'Times New Roman\',serif;max-width:560px;margin:0 auto;border:1px solid #E0DCD2;">' +
+    '<div style="background:#0B1829;color:#C49A4A;padding:18px 24px;font-size:16px;font-weight:bold;letter-spacing:0.5px;">Ink &amp; Seal Notary Pros</div>' +
+    '<div style="padding:24px;color:#1A1A1A;font-size:15px;line-height:1.6;">' + innerHtml + '</div>' +
+    '<div style="padding:16px 24px;border-top:1px solid #E0DCD2;color:#6B6B6B;font-size:12px;">' +
+    'Reference: <strong>' + (requestId || 'N/A') + '</strong>' +
+    '<br>Questions about your order? Email <a href="mailto:' + SUPPORT_EMAIL + '" style="color:#0B1829;">' + SUPPORT_EMAIL + '</a>' +
+    '</div></div>';
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// DUPLICATE-NOTIFICATION GUARD — used by Apostille and Translation status
+// emails (RON's two existing status emails are simple enough, and few
+// enough, that this hasn't been retrofitted onto RON this round — see the
+// report). Reads/writes three columns on the row being edited:
+//   'Resend Notification'        — staff sets to 'Yes' to force the very
+//                                   next matching notification to send even
+//                                   if it would otherwise look like a
+//                                   duplicate; automatically reset to 'No'
+//                                   immediately after that one send.
+//   'Last Notification Type'     — the notification type last sent for
+//                                   this row.
+//   'Last Notification Sent At'  — when that last notification was sent.
+// The SAME notification type sent again within NOTIFICATION_DEDUP_WINDOW_MS
+// is treated as an accidental duplicate (e.g. a cell re-saved with the same
+// value, or a trigger that double-fires) and skipped; a different type, or
+// enough time elapsed, always sends normally. This is a per-row guard, not a
+// one-time flag — the same status can always trigger again later (e.g. a
+// corrected Status that was set back and then forward again).
+// ─────────────────────────────────────────────────────────────────────────────
+var NOTIFICATION_DEDUP_WINDOW_MS = 2 * 60 * 1000;
+
+function shouldSendNotification_(sheet, headers, row, notificationType) {
+  var resendColIdx = headers.indexOf('Resend Notification');
+  if (resendColIdx !== -1) {
+    var resendVal = String(sheet.getRange(row, resendColIdx + 1).getValue() || '').trim().toLowerCase();
+    if (resendVal === 'yes') {
+      sheet.getRange(row, resendColIdx + 1).setValue('No'); // consume the one-time override
+      return true;
+    }
+  }
+
+  var typeColIdx = headers.indexOf('Last Notification Type');
+  var atColIdx   = headers.indexOf('Last Notification Sent At');
+  if (typeColIdx !== -1 && atColIdx !== -1) {
+    var lastType = sheet.getRange(row, typeColIdx + 1).getValue();
+    var lastAt   = sheet.getRange(row, atColIdx + 1).getValue();
+    if (lastType === notificationType && Object.prototype.toString.call(lastAt) === '[object Date]') {
+      if ((Date.now() - lastAt.getTime()) < NOTIFICATION_DEDUP_WINDOW_MS) return false;
+    }
+  }
+  return true;
+}
+
+function recordNotificationSent_(sheet, headers, row, notificationType) {
+  var typeColIdx = headers.indexOf('Last Notification Type');
+  var atColIdx   = headers.indexOf('Last Notification Sent At');
+  if (typeColIdx !== -1) sheet.getRange(row, typeColIdx + 1).setValue(notificationType);
+  if (atColIdx !== -1) sheet.getRange(row, atColIdx + 1).setValue(new Date());
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// CARRIER TRACKING LINKS — builds a clickable tracking URL from a carrier
+// name + tracking number for Shipped notifications. Falls back to whatever
+// manual URL staff typed into 'Tracking URL' if a carrier isn't recognized.
+// ─────────────────────────────────────────────────────────────────────────────
+var SHIPPING_CARRIERS = ['USPS', 'UPS', 'FedEx', 'DHL', 'Other'];
+var CARRIER_TRACKING_URL_BUILDERS = {
+  'USPS':  function (t) { return 'https://tools.usps.com/go/TrackConfirmAction?tLabels=' + encodeURIComponent(t); },
+  'UPS':   function (t) { return 'https://www.ups.com/track?loc=en_US&tracknum=' + encodeURIComponent(t); },
+  'FedEx': function (t) { return 'https://www.fedex.com/fedextrack/?trknbr=' + encodeURIComponent(t); },
+  'DHL':   function (t) { return 'https://www.dhl.com/en/express/tracking.html?AWB=' + encodeURIComponent(t); }
+};
+function buildTrackingUrl_(carrier, trackingNumber, manualOverrideUrl) {
+  if (manualOverrideUrl) return manualOverrideUrl;
+  var builder = CARRIER_TRACKING_URL_BUILDERS[carrier];
+  return builder ? builder(trackingNumber) : '';
 }
 
 // ── Notification templates ──────────────────────────────────────────────────
@@ -188,7 +334,9 @@ function notifyInternalRequest_(toAddress, serviceLabel, fullName, requestId, su
     'Request ID: ' + requestId,
     'Submitted: ' + whenStr
   ].concat(extraLines || []);
-  sendZohoMail_(toAddress, 'New ' + serviceLabel + ' Request — ' + requestId, '<p>' + lines.join('<br>') + '</p>');
+  sendZohoMail_(toAddress, 'New ' + serviceLabel + ' Request — ' + requestId, '<p>' + lines.join('<br>') + '</p>', {
+    service: serviceLabel, requestId: requestId, notificationType: 'Internal Notification'
+  });
 }
 
 // Customer-facing "we received your request" confirmation for Apostille and
@@ -199,13 +347,13 @@ function sendServiceConfirmation_(serviceLabel, toAddress, fullName, requestId, 
   if (!toAddress) return;
   var tz = Session.getScriptTimeZone();
   var whenStr = Utilities.formatDate(submittedAt, tz, 'MM/dd/yyyy hh:mm a');
-  var body =
+  var inner =
     '<p>Hi ' + (fullName || 'there') + ',</p>' +
     '<p>Thank you for your ' + serviceLabel + ' request with Ink &amp; Seal Notary Pros. We&rsquo;ve received it and will be in touch soon with next steps.</p>' +
-    '<p><strong>Request ID:</strong> ' + requestId + '<br><strong>Submitted:</strong> ' + whenStr + '</p>' +
-    '<p>Questions about your order? Email us at ' + SUPPORT_EMAIL + ' and reference your Request ID.</p>' +
-    '<p>&mdash; Ink &amp; Seal Notary Pros</p>';
-  sendZohoMail_(toAddress, 'We received your ' + serviceLabel + ' request — ' + requestId, body);
+    '<p><strong>Request ID:</strong> ' + requestId + '<br><strong>Submitted:</strong> ' + whenStr + '</p>';
+  sendZohoMail_(toAddress, 'We received your ' + serviceLabel + ' request — ' + requestId, brandedEmailBody_(requestId, inner), {
+    service: serviceLabel, requestId: requestId, notificationType: 'Request Received'
+  });
 }
 
 // RON-specific confirmation — explains that BlueNotary (not this website)
@@ -215,13 +363,14 @@ function sendRonConfirmation_(toAddress, fullName, requestId, submittedAt) {
   if (!toAddress) return;
   var tz = Session.getScriptTimeZone();
   var whenStr = Utilities.formatDate(submittedAt, tz, 'MM/dd/yyyy hh:mm a');
-  var body =
+  var inner =
     '<p>Hi ' + (fullName || 'there') + ',</p>' +
     '<p>Thank you for your Remote Online Notarization request with Ink &amp; Seal Notary Pros. Our team will review your request and send a secure invitation through <strong>BlueNotary</strong>, our RON platform, with instructions to upload your documents, verify your identity, and complete your notarization session.</p>' +
     '<p><strong>Request ID:</strong> ' + requestId + '<br><strong>Submitted:</strong> ' + whenStr + '</p>' +
-    '<p>Please do not reply to this email with documents or identification images — BlueNotary&rsquo;s secure invitation is the correct place to upload them. Questions in the meantime? Email ' + SUPPORT_EMAIL + ' and reference your Request ID.</p>' +
-    '<p>&mdash; Ink &amp; Seal Notary Pros</p>';
-  sendZohoMail_(toAddress, 'We received your RON request — ' + requestId, body);
+    '<p>Please do not reply to this email with documents or identification images — BlueNotary&rsquo;s secure invitation is the correct place to upload them.</p>';
+  sendZohoMail_(toAddress, 'We received your RON request — ' + requestId, brandedEmailBody_(requestId, inner), {
+    service: 'Remote Online Notarization', requestId: requestId, notificationType: 'Request Received'
+  });
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -241,8 +390,28 @@ var HEADERS = [
   'Review Speed',                'Processing Speed',            'Return Delivery',
   'Estimated Total',             'Documents Provided Later',    'Upload Folder / File Link',
   'Additional Notes',            'Acknowledgment Accepted',     'Acknowledgment Timestamp',
-  'Status'
+  'Status',
+  // ── Added for the Apostille notification expansion (see report) ──
+  'Action Required Details',     'Carrier',                      'Tracking Number',
+  'Tracking URL',                'Resend Notification',          'Last Notification Type',
+  'Last Notification Sent At'
 ];
+
+var APOSTILLE_STATUS_OPTIONS = [
+  'New', 'Reviewing', 'Awaiting Documents', 'Documents Received',
+  'Action Required', 'Quote Sent', 'Approved', 'Processing',
+  'Shipped', 'Delivered', 'Completed', 'Cancelled'
+];
+
+var APOSTILLE_EXTRA_COLUMN_WIDTHS = {
+  'Action Required Details': 260,
+  'Carrier': 110,
+  'Tracking Number': 160,
+  'Tracking URL': 220,
+  'Resend Notification': 140,
+  'Last Notification Type': 170,
+  'Last Notification Sent At': 170
+};
 
 var FIELD_MAP = {
   'Request ID':                  function (p, m) { return m.requestId;              },
@@ -388,8 +557,39 @@ var TRANSLATION_HEADERS = [
   'Add-on: Notarization',   'Add-on: Apostille',      'Add-on: Rush',
   'Add-on: Hard Copy',      'Special Instructions',   'Files Uploaded',
   'Estimated Total',        'Status',                 'Quote Amount',
-  'Payment Status',         'Drive Folder Link'
+  'Payment Status',         'Drive Folder Link',
+  // ── Added for the Translation notification expansion (see report) ──
+  'Translation Type',       'Delivery Method',        'Estimated Completion Date',
+  'Assigned Translator',    'Internal Notes',         'Translated Document Link',
+  'Carrier',                'Tracking Number',        'Tracking URL',
+  'Resend Notification',    'Last Notification Type', 'Last Notification Sent At'
 ];
+
+var TRANSLATION_STATUS_OPTIONS = [
+  'Review Pending', 'Quote Sent', 'Awaiting Documents', 'Documents Received',
+  'Action Required', 'Awaiting Payment', 'In Translation', 'Quality Review',
+  'Ready for Delivery', 'Digital Delivery Sent', 'Shipped', 'Delivered',
+  'Revision Requested', 'Completed', 'Cancelled'
+];
+
+var TRANSLATION_PAYMENT_STATUS_OPTIONS = ['Unpaid', 'Invoice Sent', 'Paid', 'Refunded'];
+var TRANSLATION_TYPE_OPTIONS = ['Certified', 'Standard'];
+var TRANSLATION_DELIVERY_METHOD_OPTIONS = ['Digital Only', 'Physical Only', 'Digital + Physical'];
+
+var TRANSLATION_EXTRA_COLUMN_WIDTHS = {
+  'Translation Type': 120,
+  'Delivery Method': 160,
+  'Estimated Completion Date': 170,
+  'Assigned Translator': 170,
+  'Internal Notes': 260,
+  'Translated Document Link': 260,
+  'Carrier': 110,
+  'Tracking Number': 160,
+  'Tracking URL': 220,
+  'Resend Notification': 140,
+  'Last Notification Type': 170,
+  'Last Notification Sent At': 170
+};
 
 // ─────────────────────────────────────────────────────────────────────────────
 // doPost / doGet
@@ -598,7 +798,19 @@ function handleTranslationSubmission(e) {
       'Review Pending',
       '',  // Quote Amount — filled in by admin after review
       '',  // Payment Status
-      p.driveFolderLink     || ''
+      p.driveFolderLink     || '',
+      'Certified',                                  // Translation Type — the live form offers only certified translation today
+      p.addonHardCopy ? 'Digital + Physical' : 'Digital Only', // Delivery Method — derived from the existing Hard Copy add-on
+      '',  // Estimated Completion Date — filled in by staff once known
+      '',  // Assigned Translator — staff-only, never included in customer emails
+      '',  // Internal Notes — staff-only, never included in customer emails
+      '',  // Translated Document Link — staff pastes the finished file's Drive link here
+      '',  // Carrier
+      '',  // Tracking Number
+      '',  // Tracking URL
+      'No', // Resend Notification
+      '',  // Last Notification Type
+      ''   // Last Notification Sent At
     ];
 
     sheet.appendRow(row);
@@ -728,15 +940,19 @@ function onBusinessOpsEdit(e) {
     if (sheetName === RON_SHEET_NAME) {
       handleRonStatusEdit_(sheet, headers, row, colName, newValue);
     } else if (sheetName === APOSTILLE_SHEET_NAME) {
-      handleOrderStatusEdit_(sheet, headers, row, colName, newValue, 'Apostille Coordination');
+      handleApostilleStatusEdit_(sheet, headers, row, colName, newValue);
     } else if (sheetName === TRANSLATION_SHEET_NAME) {
-      handleOrderStatusEdit_(sheet, headers, row, colName, newValue, 'Certified Translation');
+      handleTranslationStatusEdit_(sheet, headers, row, colName, newValue);
     }
   } catch (err) {
     Logger.log('onBusinessOpsEdit error: ' + err.toString());
   }
 }
 
+// RON's two status emails are simple enough (two triggers total) that the
+// duplicate-notification guard / branded template used by Apostille and
+// Translation below has not been retrofitted here this round — left exactly
+// as before, only passing logging opts through to sendZohoMail_ is new.
 function handleRonStatusEdit_(sheet, headers, row, colName, newValue) {
   var rowVals = sheet.getRange(row, 1, 1, headers.length).getValues()[0];
   function get(name) {
@@ -752,43 +968,271 @@ function handleRonStatusEdit_(sheet, headers, row, colName, newValue) {
     sendZohoMail_(email, 'Your BlueNotary invitation is on its way — ' + requestId,
       '<p>Hi ' + (fullName || 'there') + ',</p>' +
       '<p>We&rsquo;ve sent your secure BlueNotary invitation for request <strong>' + requestId + '</strong>. Check your inbox (and spam folder) for an email from BlueNotary with instructions to upload your documents, verify your identity, and complete your notarization session.</p>' +
-      '<p>&mdash; Ink &amp; Seal Notary Pros</p>');
+      '<p>&mdash; Ink &amp; Seal Notary Pros</p>', {
+        service: 'Remote Online Notarization', requestId: requestId, notificationType: 'BlueNotary Invitation Sent'
+      });
   } else if (colName === 'Session Status' && newValue === 'Completed') {
     sendZohoMail_(email, 'Your notarization session is complete — ' + requestId,
       '<p>Hi ' + (fullName || 'there') + ',</p>' +
       '<p>Your Remote Online Notarization session for request <strong>' + requestId + '</strong> is complete. Your notarized documents and session record are maintained securely through BlueNotary.</p>' +
-      '<p>&mdash; Ink &amp; Seal Notary Pros</p>');
+      '<p>&mdash; Ink &amp; Seal Notary Pros</p>', {
+        service: 'Remote Online Notarization', requestId: requestId, notificationType: 'Session Completed'
+      });
   }
 }
 
-function handleOrderStatusEdit_(sheet, headers, row, colName, newValue, serviceLabel) {
+// Parses a Google Drive share URL, grants VIEW access to the given email
+// address specifically (not "anyone with the link"), and returns the file's
+// URL. Used by Digital Delivery Sent notifications so a translated document
+// is never shared more broadly than "this one customer can see this one
+// file." Returns { success:false, error } without sending anything if the
+// link can't be parsed or sharing fails — callers must never fall back to
+// treating the raw pasted link as already secure.
+function shareDriveFileWithCustomer_(driveUrl, customerEmail) {
+  var m = String(driveUrl).match(/\/d\/([a-zA-Z0-9_-]{10,})/) || String(driveUrl).match(/[?&]id=([a-zA-Z0-9_-]{10,})/);
+  if (!m) return { success: false, error: 'Could not parse a Drive file ID from "Translated Document Link"' };
+  try {
+    var file = DriveApp.getFileById(m[1]);
+    file.addViewer(customerEmail);
+    return { success: true, url: file.getUrl() };
+  } catch (err) {
+    return { success: false, error: err.toString() };
+  }
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// APOSTILLE status-change notifications. Covers the full lifecycle: document
+// receipt, action-required follow-ups, processing, shipping (with carrier
+// tracking), and delivery confirmation — on top of the pre-existing Quote
+// Sent / Payment Received / Completed emails.
+// ─────────────────────────────────────────────────────────────────────────────
+function handleApostilleStatusEdit_(sheet, headers, row, colName, newValue) {
   var rowVals = sheet.getRange(row, 1, 1, headers.length).getValues()[0];
   function get(name) {
     var idx = headers.indexOf(name);
     return idx === -1 ? '' : rowVals[idx];
   }
-  var requestId = get('Request ID') || get('Order Number');
-  var email     = get('Email') || get('Email Address');
+  var requestId = get('Request ID');
+  var email     = get('Email');
   var fullName  = get('Full Name');
   if (!requestId || !email) return;
 
-  if (colName === 'Status' && newValue === 'Quote Sent') {
+  var serviceLabel = 'Apostille Coordination';
+
+  function send(notificationType, subject, inner) {
+    if (!shouldSendNotification_(sheet, headers, row, notificationType)) {
+      Logger.log('handleApostilleStatusEdit_: skipped likely-duplicate ' + notificationType + ' for ' + requestId +
+        ' (set "Resend Notification" to Yes to force it through).');
+      return;
+    }
+    sendZohoMail_(email, subject, brandedEmailBody_(requestId, inner), {
+      service: serviceLabel, requestId: requestId, notificationType: notificationType
+    });
+    recordNotificationSent_(sheet, headers, row, notificationType);
+  }
+
+  if (colName === 'Status' && newValue === 'Documents Received') {
+    send('Documents Received', 'We received your documents — ' + requestId,
+      '<p>Hi ' + (fullName || 'there') + ',</p>' +
+      '<p>We&rsquo;ve received the physical documents for your Apostille Coordination request <strong>' + requestId + '</strong>. Our team will begin reviewing them shortly.</p>');
+
+  } else if (colName === 'Status' && newValue === 'Action Required') {
+    var details = get('Action Required Details');
+    if (!details) {
+      Logger.log('handleApostilleStatusEdit_: Action Required set for ' + requestId +
+        ' but "Action Required Details" is empty — notification NOT sent. Fill in that column, then re-set Status (or use Resend Notification) to send it.');
+      return;
+    }
+    send('Action Required', 'Action needed on your Apostille request — ' + requestId,
+      '<p>Hi ' + (fullName || 'there') + ',</p>' +
+      '<p>We need some additional information or documents to continue processing your Apostille Coordination request <strong>' + requestId + '</strong>:</p>' +
+      '<p style="background:#FBF3E3;border-left:3px solid #C49A4A;padding:10px 14px;">' + details + '</p>' +
+      '<p>Please reply to ' + SUPPORT_EMAIL + ' referencing your Request ID, or call us, so we can resolve this quickly.</p>');
+
+  } else if (colName === 'Status' && newValue === 'Processing') {
+    send('Processing', 'Your Apostille request is being processed — ' + requestId,
+      '<p>Hi ' + (fullName || 'there') + ',</p>' +
+      '<p>Your documents for request <strong>' + requestId + '</strong> are now being processed for apostille certification.</p>');
+
+  } else if (colName === 'Status' && newValue === 'Shipped') {
+    var carrier  = get('Carrier');
+    var tracking = get('Tracking Number');
+    if (!carrier || !tracking) {
+      Logger.log('handleApostilleStatusEdit_: Shipped set for ' + requestId + ' but Carrier/Tracking Number is missing — notification NOT sent.');
+      return;
+    }
+    var trackUrl = buildTrackingUrl_(carrier, tracking, get('Tracking URL'));
+    send('Shipped', 'Your Apostille documents have shipped — ' + requestId,
+      '<p>Hi ' + (fullName || 'there') + ',</p>' +
+      '<p>Your completed documents for request <strong>' + requestId + '</strong> are on the way.</p>' +
+      '<p><strong>Carrier:</strong> ' + carrier + '<br><strong>Tracking Number:</strong> ' + tracking + '</p>' +
+      (trackUrl ? '<p><a href="' + trackUrl + '" style="color:#0B1829;font-weight:bold;">Track your shipment</a></p>' : ''));
+
+  } else if (colName === 'Status' && newValue === 'Delivered') {
+    if (!get('Tracking Number')) {
+      Logger.log('handleApostilleStatusEdit_: Delivered set for ' + requestId +
+        ' without a Tracking Number on file — notification NOT sent. Delivered is never automatic; it requires a prior verified Shipped step with real carrier tracking on file.');
+      return;
+    }
+    send('Delivered', 'Your Apostille documents have been delivered — ' + requestId,
+      '<p>Hi ' + (fullName || 'there') + ',</p>' +
+      '<p>Delivery of your documents for request <strong>' + requestId + '</strong> has been confirmed. Thank you for choosing Ink &amp; Seal Notary Pros.</p>');
+
+  } else if (colName === 'Status' && newValue === 'Quote Sent') {
     var amount = get('Quote Amount');
-    sendZohoMail_(email, 'Payment instructions for your ' + serviceLabel + ' request — ' + requestId,
+    send('Quote Sent', 'Payment instructions for your Apostille request — ' + requestId,
       '<p>Hi ' + (fullName || 'there') + ',</p>' +
       '<p>Your quote is ready for request <strong>' + requestId + '</strong>' + (amount ? (': <strong>$' + amount + '</strong>') : '') + '.</p>' +
-      '<p>Our team will follow up shortly with payment instructions, or you can reach us at ' + SUPPORT_EMAIL + ' referencing your Request ID.</p>' +
-      '<p>&mdash; Ink &amp; Seal Notary Pros</p>');
+      '<p>Our team will follow up shortly with payment instructions, or you can reach us at ' + SUPPORT_EMAIL + ' referencing your Request ID.</p>');
+
   } else if (colName === 'Payment Status' && newValue === 'Paid') {
-    sendZohoMail_(email, 'Payment received — ' + requestId,
+    send('Payment Received', 'Payment received — ' + requestId,
       '<p>Hi ' + (fullName || 'there') + ',</p>' +
-      '<p>We&rsquo;ve received your payment for request <strong>' + requestId + '</strong>. Thank you!</p>' +
-      '<p>&mdash; Ink &amp; Seal Notary Pros</p>');
+      '<p>We&rsquo;ve received your payment for request <strong>' + requestId + '</strong>. Thank you!</p>');
+
   } else if (colName === 'Status' && newValue === 'Completed') {
-    sendZohoMail_(email, 'Your ' + serviceLabel + ' request is complete — ' + requestId,
+    send('Completed', 'Your Apostille request is complete — ' + requestId,
       '<p>Hi ' + (fullName || 'there') + ',</p>' +
-      '<p>Your request <strong>' + requestId + '</strong> has been completed. If return delivery applies, tracking details will follow separately when available.</p>' +
-      '<p>&mdash; Ink &amp; Seal Notary Pros</p>');
+      '<p>Your request <strong>' + requestId + '</strong> has been completed.</p>');
+  }
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// TRANSLATION status-change notifications. Covers the full certified-
+// translation lifecycle, including a secure, access-controlled digital
+// delivery link (never a public "anyone with the link" share) and the same
+// carrier-tracking-gated Shipped/Delivered emails as Apostille.
+// ─────────────────────────────────────────────────────────────────────────────
+function handleTranslationStatusEdit_(sheet, headers, row, colName, newValue) {
+  var rowVals = sheet.getRange(row, 1, 1, headers.length).getValues()[0];
+  function get(name) {
+    var idx = headers.indexOf(name);
+    return idx === -1 ? '' : rowVals[idx];
+  }
+  var requestId = get('Order Number');
+  var email     = get('Email Address');
+  var fullName  = get('Full Name');
+  if (!requestId || !email) return;
+
+  var serviceLabel = 'Certified Translation';
+  var tz = Session.getScriptTimeZone();
+  var etaRaw = get('Estimated Completion Date');
+  var etaStr = '';
+  if (etaRaw) {
+    etaStr = (Object.prototype.toString.call(etaRaw) === '[object Date]')
+      ? Utilities.formatDate(etaRaw, tz, 'MM/dd/yyyy') : String(etaRaw);
+  }
+  var etaLine = etaStr ? ('<p><strong>Estimated completion:</strong> ' + etaStr + '</p>') : '';
+
+  function send(notificationType, subject, inner) {
+    if (!shouldSendNotification_(sheet, headers, row, notificationType)) {
+      Logger.log('handleTranslationStatusEdit_: skipped likely-duplicate ' + notificationType + ' for ' + requestId +
+        ' (set "Resend Notification" to Yes to force it through).');
+      return;
+    }
+    sendZohoMail_(email, subject, brandedEmailBody_(requestId, inner), {
+      service: serviceLabel, requestId: requestId, notificationType: notificationType
+    });
+    recordNotificationSent_(sheet, headers, row, notificationType);
+  }
+
+  if (colName === 'Status' && newValue === 'Quote Sent') {
+    var amount = get('Quote Amount');
+    send('Quote Sent', 'Your Certified Translation quote is ready — ' + requestId,
+      '<p>Hi ' + (fullName || 'there') + ',</p>' +
+      '<p>Your quote is ready for request <strong>' + requestId + '</strong>' + (amount ? (': <strong>$' + amount + '</strong>') : '') + '.</p>' +
+      etaLine +
+      '<p>Our team will follow up shortly with payment instructions, or you can reach us at ' + SUPPORT_EMAIL + ' referencing your Request ID.</p>');
+
+  } else if (colName === 'Payment Status' && newValue === 'Paid') {
+    send('Payment Received', 'Payment received — ' + requestId,
+      '<p>Hi ' + (fullName || 'there') + ',</p>' +
+      '<p>We&rsquo;ve received your payment for request <strong>' + requestId + '</strong>. Thank you!</p>' + etaLine);
+
+  } else if (colName === 'Status' && newValue === 'Documents Received') {
+    send('Documents Received', 'We received your documents — ' + requestId,
+      '<p>Hi ' + (fullName || 'there') + ',</p>' +
+      '<p>We&rsquo;ve received the documents for your Certified Translation request <strong>' + requestId + '</strong>.</p>' + etaLine);
+
+  } else if (colName === 'Status' && newValue === 'Action Required') {
+    var details = get('Action Required Details');
+    if (!details) {
+      Logger.log('handleTranslationStatusEdit_: Action Required set for ' + requestId +
+        ' but "Action Required Details" is empty — notification NOT sent.');
+      return;
+    }
+    send('Action Required', 'Action needed on your translation request — ' + requestId,
+      '<p>Hi ' + (fullName || 'there') + ',</p>' +
+      '<p>We need some additional information to continue with your Certified Translation request <strong>' + requestId + '</strong>:</p>' +
+      '<p style="background:#FBF3E3;border-left:3px solid #C49A4A;padding:10px 14px;">' + details + '</p>' +
+      '<p>Please reply to ' + SUPPORT_EMAIL + ' referencing your Request ID.</p>');
+
+  } else if (colName === 'Status' && newValue === 'In Translation') {
+    send('In Translation', 'Your documents are being translated — ' + requestId,
+      '<p>Hi ' + (fullName || 'there') + ',</p>' +
+      '<p>Your request <strong>' + requestId + '</strong> is now being translated by our team.</p>' + etaLine);
+
+  } else if (colName === 'Status' && newValue === 'Quality Review') {
+    send('Quality Review', 'Your translation is in quality review — ' + requestId,
+      '<p>Hi ' + (fullName || 'there') + ',</p>' +
+      '<p>Your translated documents for request <strong>' + requestId + '</strong> are in final quality review.</p>' + etaLine);
+
+  } else if (colName === 'Status' && newValue === 'Ready for Delivery') {
+    send('Ready for Delivery', 'Your translation is ready — ' + requestId,
+      '<p>Hi ' + (fullName || 'there') + ',</p>' +
+      '<p>Your Certified Translation for request <strong>' + requestId + '</strong> is complete and ready for delivery.</p>');
+
+  } else if (colName === 'Status' && newValue === 'Digital Delivery Sent') {
+    var fileLink = get('Translated Document Link');
+    if (!fileLink) {
+      Logger.log('handleTranslationStatusEdit_: Digital Delivery Sent set for ' + requestId +
+        ' but "Translated Document Link" is empty — notification NOT sent.');
+      return;
+    }
+    var shareResult = shareDriveFileWithCustomer_(fileLink, email);
+    if (!shareResult.success) {
+      Logger.log('handleTranslationStatusEdit_: could not grant secure access for ' + requestId + ': ' +
+        shareResult.error + ' — notification NOT sent (never falls back to treating the link as already shared).');
+      return;
+    }
+    send('Digital Delivery Sent', 'Your translated document is ready to view — ' + requestId,
+      '<p>Hi ' + (fullName || 'there') + ',</p>' +
+      '<p>Your certified translation for request <strong>' + requestId + '</strong> is ready. We&rsquo;ve granted your email address (' + email + ') secure access to the file below — this link is restricted to you, not publicly accessible.</p>' +
+      '<p><a href="' + shareResult.url + '" style="color:#0B1829;font-weight:bold;">View your translated document</a></p>');
+
+  } else if (colName === 'Status' && newValue === 'Shipped') {
+    var carrier  = get('Carrier');
+    var tracking = get('Tracking Number');
+    if (!carrier || !tracking) {
+      Logger.log('handleTranslationStatusEdit_: Shipped set for ' + requestId + ' but Carrier/Tracking Number is missing — notification NOT sent.');
+      return;
+    }
+    var trackUrl = buildTrackingUrl_(carrier, tracking, get('Tracking URL'));
+    send('Shipped', 'Your translated documents have shipped — ' + requestId,
+      '<p>Hi ' + (fullName || 'there') + ',</p>' +
+      '<p>Your printed certified translation for request <strong>' + requestId + '</strong> is on the way.</p>' +
+      '<p><strong>Carrier:</strong> ' + carrier + '<br><strong>Tracking Number:</strong> ' + tracking + '</p>' +
+      (trackUrl ? '<p><a href="' + trackUrl + '" style="color:#0B1829;font-weight:bold;">Track your shipment</a></p>' : ''));
+
+  } else if (colName === 'Status' && newValue === 'Delivered') {
+    if (!get('Tracking Number')) {
+      Logger.log('handleTranslationStatusEdit_: Delivered set for ' + requestId +
+        ' without a Tracking Number on file — notification NOT sent. Delivered is never automatic.');
+      return;
+    }
+    send('Delivered', 'Your translated documents have been delivered — ' + requestId,
+      '<p>Hi ' + (fullName || 'there') + ',</p>' +
+      '<p>Delivery of your documents for request <strong>' + requestId + '</strong> has been confirmed. Thank you for choosing Ink &amp; Seal Notary Pros.</p>');
+
+  } else if (colName === 'Status' && newValue === 'Revision Requested') {
+    send('Revision Requested', 'Revision request received — ' + requestId,
+      '<p>Hi ' + (fullName || 'there') + ',</p>' +
+      '<p>We&rsquo;ve logged a revision request for your Certified Translation request <strong>' + requestId + '</strong>. Our team will follow up with next steps.</p>');
+
+  } else if (colName === 'Status' && newValue === 'Completed') {
+    send('Completed', 'Your Certified Translation request is complete — ' + requestId,
+      '<p>Hi ' + (fullName || 'there') + ',</p>' +
+      '<p>Your request <strong>' + requestId + '</strong> has been completed.</p>');
   }
 }
 
@@ -820,6 +1264,7 @@ function createBusinessOperationsSpreadsheet() {
   createApostilleRequestsTab_(ss);
   createTranslationRequestsTab_(ss);
   createContactInquiriesTab_(ss);
+  createNotificationLogTab_(ss);
 
   ss.deleteSheet(defaultSheet);
 
@@ -827,6 +1272,105 @@ function createBusinessOperationsSpreadsheet() {
   Logger.log('URL: ' + ss.getUrl());
   Logger.log('>>> Paste this Sheet ID into Script Properties as BUSINESS_OPS_SPREADSHEET_ID:');
   Logger.log(ss.getId());
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// MIGRATIONS — run each of these ONCE from the Apps Script editor's function
+// dropdown against the LIVE, already-configured Business Operations
+// spreadsheet. Both are purely additive and safe to re-run: they only ever
+// append a missing column at the end of the sheet (never rename, reorder,
+// or delete an existing column), so every existing row and every existing
+// formula/reference by column name keeps working exactly as before.
+// ─────────────────────────────────────────────────────────────────────────────
+function getHeadersRaw_(sheet) {
+  if (sheet.getLastRow() === 0 || sheet.getLastColumn() === 0) return [];
+  return sheet.getRange(1, 1, 1, sheet.getLastColumn()).getValues()[0].map(String);
+}
+
+function appendMissingColumns_(sheet, requiredHeaders) {
+  var currentHeaders = getHeadersRaw_(sheet);
+  var added = [];
+  requiredHeaders.forEach(function (name) {
+    if (currentHeaders.indexOf(name) === -1) {
+      var col = sheet.getLastColumn() + 1;
+      sheet.getRange(1, col).setValue(name)
+        .setBackground('#0B1829').setFontColor('#C49A4A').setFontWeight('bold').setFontSize(10);
+      currentHeaders.push(name);
+      added.push(name);
+    }
+  });
+  return added;
+}
+
+function migrateApostilleNotificationColumns() {
+  var ss = SpreadsheetApp.openById(getBusinessOpsSpreadsheetId_());
+  var sheet = ss.getSheetByName(APOSTILLE_SHEET_NAME);
+  if (!sheet) { Logger.log('migrateApostilleNotificationColumns: "' + APOSTILLE_SHEET_NAME + '" tab not found — nothing to migrate.'); return; }
+
+  var added = appendMissingColumns_(sheet, [
+    'Action Required Details', 'Carrier', 'Tracking Number', 'Tracking URL',
+    'Resend Notification', 'Last Notification Type', 'Last Notification Sent At'
+  ]);
+
+  addDropdown(sheet, 'Status', APOSTILLE_STATUS_OPTIONS);
+  addDropdown(sheet, 'Carrier', SHIPPING_CARRIERS);
+  addDropdown(sheet, 'Resend Notification', ['No', 'Yes']);
+  setColumnFormat(sheet, 'Last Notification Sent At', 'MM/dd/yyyy hh:mm a');
+  Object.keys(APOSTILLE_EXTRA_COLUMN_WIDTHS).forEach(function (name) {
+    var col = HEADERS.indexOf(name) + 1;
+    if (col) sheet.setColumnWidth(col, APOSTILLE_EXTRA_COLUMN_WIDTHS[name]);
+  });
+
+  Logger.log('migrateApostilleNotificationColumns: added columns: ' + (added.length ? added.join(', ') : '(none — already up to date)'));
+  Logger.log('migrateApostilleNotificationColumns: Status dropdown refreshed (now includes Documents Received / Action Required / Shipped / Delivered). All existing rows and data were left untouched.');
+}
+
+function migrateTranslationNotificationColumns() {
+  var ss = SpreadsheetApp.openById(getBusinessOpsSpreadsheetId_());
+  var sheet = ss.getSheetByName(TRANSLATION_SHEET_NAME);
+  if (!sheet) { Logger.log('migrateTranslationNotificationColumns: "' + TRANSLATION_SHEET_NAME + '" tab not found — nothing to migrate.'); return; }
+
+  var added = appendMissingColumns_(sheet, [
+    'Translation Type', 'Delivery Method', 'Estimated Completion Date',
+    'Assigned Translator', 'Internal Notes', 'Translated Document Link',
+    'Carrier', 'Tracking Number', 'Tracking URL',
+    'Resend Notification', 'Last Notification Type', 'Last Notification Sent At'
+  ]);
+
+  translationAddDropdown_(sheet, 'Status',           TRANSLATION_STATUS_OPTIONS);
+  translationAddDropdown_(sheet, 'Payment Status',    TRANSLATION_PAYMENT_STATUS_OPTIONS);
+  translationAddDropdown_(sheet, 'Translation Type',  TRANSLATION_TYPE_OPTIONS);
+  translationAddDropdown_(sheet, 'Delivery Method',   TRANSLATION_DELIVERY_METHOD_OPTIONS);
+  translationAddDropdown_(sheet, 'Carrier',           SHIPPING_CARRIERS);
+  translationAddDropdown_(sheet, 'Resend Notification', ['No', 'Yes']);
+  translationSetColumnFormat_(sheet, 'Estimated Completion Date', 'MM/dd/yyyy');
+  translationSetColumnFormat_(sheet, 'Last Notification Sent At', 'MM/dd/yyyy hh:mm a');
+  Object.keys(TRANSLATION_EXTRA_COLUMN_WIDTHS).forEach(function (name) {
+    var col = TRANSLATION_HEADERS.indexOf(name) + 1;
+    if (col) sheet.setColumnWidth(col, TRANSLATION_EXTRA_COLUMN_WIDTHS[name]);
+  });
+  protectTranslationPrivateColumns_(sheet);
+
+  // Backfill existing rows so old records aren't left blank where a sensible
+  // default exists (purely additive — never touches any other column).
+  var typeCol = TRANSLATION_HEADERS.indexOf('Translation Type') + 1;
+  var resendCol = TRANSLATION_HEADERS.indexOf('Resend Notification') + 1;
+  var lastRow = sheet.getLastRow();
+  if (lastRow > 1) {
+    if (typeCol) {
+      var typeRange = sheet.getRange(2, typeCol, lastRow - 1, 1);
+      var typeVals = typeRange.getValues().map(function (r) { return [r[0] || 'Certified']; });
+      typeRange.setValues(typeVals);
+    }
+    if (resendCol) {
+      var resendRange = sheet.getRange(2, resendCol, lastRow - 1, 1);
+      var resendVals = resendRange.getValues().map(function (r) { return [r[0] || 'No']; });
+      resendRange.setValues(resendVals);
+    }
+  }
+
+  Logger.log('migrateTranslationNotificationColumns: added columns: ' + (added.length ? added.join(', ') : '(none — already up to date)'));
+  Logger.log('migrateTranslationNotificationColumns: Status/Payment Status dropdowns refreshed. All existing rows and data were left untouched (only blank Translation Type/Resend Notification cells were backfilled with defaults).');
 }
 
 function createRonRequestsTab_(ss) {
@@ -904,6 +1448,10 @@ function createApostilleRequestsTab_(ss) {
   Object.keys(widths).forEach(function (col) {
     sheet.setColumnWidth(Number(col), widths[col]);
   });
+  Object.keys(APOSTILLE_EXTRA_COLUMN_WIDTHS).forEach(function (name) {
+    var col = HEADERS.indexOf(name) + 1;
+    if (col) sheet.setColumnWidth(col, APOSTILLE_EXTRA_COLUMN_WIDTHS[name]);
+  });
 
   addDropdown(sheet, 'Review Speed',              ['Standard Review','Same-Day Review']);
   addDropdown(sheet, 'Processing Speed',          ['Standard Processing','Rush Processing']);
@@ -913,14 +1461,14 @@ function createApostilleRequestsTab_(ss) {
   addDropdown(sheet, 'Corporate Status',          ['Yes','No','Not Sure','Not Applicable']);
   addDropdown(sheet, 'Documents Provided Later',  ['Yes','No']);
   addDropdown(sheet, 'Acknowledgment Accepted',   ['Yes','No']);
-  addDropdown(sheet, 'Status', [
-    'New','Reviewing','Awaiting Documents','Quote Sent',
-    'Approved','Processing','Completed','Cancelled'
-  ]);
+  addDropdown(sheet, 'Status', APOSTILLE_STATUS_OPTIONS);
+  addDropdown(sheet, 'Carrier',                   SHIPPING_CARRIERS);
+  addDropdown(sheet, 'Resend Notification',       ['No', 'Yes']);
 
   setColumnFormat(sheet, 'Request ID', '@');
   setColumnFormat(sheet, 'Submission Date/Time',     'MM/dd/yyyy hh:mm a');
   setColumnFormat(sheet, 'Acknowledgment Timestamp', 'MM/dd/yyyy hh:mm a');
+  setColumnFormat(sheet, 'Last Notification Sent At', 'MM/dd/yyyy hh:mm a');
   setColumnFormat(sheet, 'Estimated Total', '$#,##0.00');
 
   return sheet;
@@ -940,20 +1488,26 @@ function setupTranslationSheet_(sheet) {
     .setFontSize(10).setVerticalAlignment('middle').setWrap(false);
   sheet.setRowHeight(1, 36);
   sheet.setFrozenRows(1);
+  sheet.getRange(1, 1, 1, numCols).createFilter();
 
   var widths = [140,150,150,200,130,150,150,160,90,
                 130,130,90,130,240,90,120,140,120,130,220];
   widths.forEach(function (w, i) { sheet.setColumnWidth(i + 1, w); });
+  Object.keys(TRANSLATION_EXTRA_COLUMN_WIDTHS).forEach(function (name) {
+    var col = TRANSLATION_HEADERS.indexOf(name) + 1;
+    if (col) sheet.setColumnWidth(col, TRANSLATION_EXTRA_COLUMN_WIDTHS[name]);
+  });
 
-  sheet.getRange(2, 17, 1000, 1).setDataValidation(
-    SpreadsheetApp.newDataValidation()
-      .requireValueInList([
-        'Review Pending','Quote Sent','Awaiting Documents',
-        'Awaiting Payment','Processing','Completed','Cancelled'
-      ], true)
-      .setAllowInvalid(false)
-      .build()
-  );
+  translationAddDropdown_(sheet, 'Status',           TRANSLATION_STATUS_OPTIONS);
+  translationAddDropdown_(sheet, 'Payment Status',    TRANSLATION_PAYMENT_STATUS_OPTIONS);
+  translationAddDropdown_(sheet, 'Translation Type',  TRANSLATION_TYPE_OPTIONS);
+  translationAddDropdown_(sheet, 'Delivery Method',   TRANSLATION_DELIVERY_METHOD_OPTIONS);
+  translationAddDropdown_(sheet, 'Carrier',           SHIPPING_CARRIERS);
+  translationAddDropdown_(sheet, 'Resend Notification', ['No', 'Yes']);
+  translationSetColumnFormat_(sheet, 'Estimated Completion Date', 'MM/dd/yyyy');
+  translationSetColumnFormat_(sheet, 'Last Notification Sent At', 'MM/dd/yyyy hh:mm a');
+
+  protectTranslationPrivateColumns_(sheet);
 
   sheet.setConditionalFormatRules([
     SpreadsheetApp.newConditionalFormatRule()
@@ -964,6 +1518,43 @@ function setupTranslationSheet_(sheet) {
   ]);
 
   Logger.log('Translation Requests tab created with ' + numCols + ' columns.');
+}
+
+// 'Assigned Translator' and 'Internal Notes' are staff-only — never included
+// in a customer email (see handleTranslationStatusEdit_) — and are also
+// edit-protected here so only the spreadsheet owner can change them. Note
+// this restricts EDITING, not viewing: Google Sheets has no per-column view
+// permission, so anyone with access to the tab can still see these cells.
+// True per-translator view privacy would require a separate, separately-
+// shared sheet — flagged as a known limitation in the testing checklist.
+function protectTranslationPrivateColumns_(sheet) {
+  ['Assigned Translator', 'Internal Notes'].forEach(function (name) {
+    var col = TRANSLATION_HEADERS.indexOf(name) + 1;
+    if (!col) return;
+    var range = sheet.getRange(1, col, sheet.getMaxRows(), 1);
+    var alreadyProtected = sheet.getProtections(SpreadsheetApp.ProtectionType.RANGE).some(function (p) {
+      var r = p.getRange();
+      return r.getColumn() === col && r.getRow() === 1;
+    });
+    if (alreadyProtected) return;
+    var protection = range.protect().setDescription(name + ' — staff only');
+    protection.removeEditors(protection.getEditors());
+    if (protection.canDomainEdit()) protection.setDomainEdit(false);
+  });
+}
+
+// Translation equivalents — match against TRANSLATION_HEADERS by name
+function translationAddDropdown_(sheet, colName, options) {
+  var col = TRANSLATION_HEADERS.indexOf(colName) + 1;
+  if (!col) return;
+  sheet.getRange(2, col, 1000, 1).setDataValidation(
+    SpreadsheetApp.newDataValidation().requireValueInList(options, true).setAllowInvalid(false).build()
+  );
+}
+function translationSetColumnFormat_(sheet, colName, format) {
+  var col = TRANSLATION_HEADERS.indexOf(colName) + 1;
+  if (!col) return;
+  sheet.getRange(2, col, 1000, 1).setNumberFormat(format);
 }
 
 function createContactInquiriesTab_(ss) {
