@@ -107,9 +107,16 @@
         </div>
       </div>
 
-      <!-- ─── Multi-step form ─────────────────────────── -->
+      <!-- ─── Multi-step form ───────────────────────────
+           Submission is JS-only, via fetch() to /api/submit-intake (see
+           the submit handler below) — there is deliberately no `action`
+           attribute pointing at any Apps Script deployment URL. If
+           JavaScript fails, this form has no native fallback submit
+           target at all: a browser's default native submission (no
+           `action` = current page, which is a static route with no POST
+           handler) cannot reach any Apps Script deployment, old or new,
+           so customer data can never be sent to a stale backend. -->
       <form class="on-form" id="trForm"
-            action="https://script.google.com/macros/s/AKfycbwVEacv0z5nAtA1Fs9LOoNJPVENyrM_py0Qnc9ZtoIgoJ5iwwJYI9mKB2FQOQFrw7Eq/exec"
             method="POST"
             novalidate>
 

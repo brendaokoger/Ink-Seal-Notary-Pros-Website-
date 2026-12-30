@@ -206,9 +206,17 @@
            backend names are preserved wherever a prior equivalent
            existed, so /api/submit-intake, the Google Apps Script, and
            Google Sheets columns keep working unchanged. See the
-           field-mapping notes in the accompanying report. -->
+           field-mapping notes in the accompanying report.
+
+           Submission is JS-only, via fetch() to /api/submit-intake (see
+           the submit handler below) — there is deliberately no `action`
+           attribute pointing at any Apps Script deployment URL. If
+           JavaScript fails, this form has no native fallback submit
+           target at all: a browser's default native submission (no
+           `action` = current page, which is a static route with no POST
+           handler) cannot reach any Apps Script deployment, old or new,
+           so customer data can never be sent to a stale backend. -->
       <form class="on-form" id="arForm"
-            action="https://script.google.com/macros/s/AKfycbzTrORBJvbIkkT0Dr1aOBlQ1Hpl4RxOAKyhvS24mskf3tubddAxcn4UciFUjT4ZvIksIw/exec"
             method="POST"
             novalidate>
 
