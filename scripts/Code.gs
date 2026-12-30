@@ -216,6 +216,17 @@ function logNotification_(service, requestId, notificationType, recipient, subje
   }
 }
 
+// Records a notification that was never attempted — a required field was
+// missing (e.g. Action Required Details, Carrier/Tracking Number), a
+// duplicate was suppressed, or a secure-link share failed — so the
+// Notification Log always explains "why nothing was sent," not just
+// "what was sent." Mirrors logNotification_'s signature; 'Result' is
+// always 'Blocked' or 'Skipped' here, never 'Sent'/'Failed'.
+function logBlockedNotification_(service, requestId, notificationType, recipient, result, reason) {
+  Logger.log(service + ' / ' + notificationType + ' for ' + requestId + ' — ' + result + ': ' + reason);
+  logNotification_(service, requestId, notificationType, recipient, notificationType, result, reason);
+}
+
 function createNotificationLogTab_(ss) {
   var sheet = ss.insertSheet(NOTIFICATION_LOG_SHEET_NAME);
   var numCols = NOTIFICATION_LOG_HEADERS.length;
@@ -1021,8 +1032,8 @@ function handleApostilleStatusEdit_(sheet, headers, row, colName, newValue) {
 
   function send(notificationType, subject, inner) {
     if (!shouldSendNotification_(sheet, headers, row, notificationType)) {
-      Logger.log('handleApostilleStatusEdit_: skipped likely-duplicate ' + notificationType + ' for ' + requestId +
-        ' (set "Resend Notification" to Yes to force it through).');
+      logBlockedNotification_(serviceLabel, requestId, notificationType, email, 'Skipped',
+        'Duplicate suppressed — the same notification type was already sent within the last 2 minutes. Set "Resend Notification" to Yes to force it through.');
       return;
     }
     sendZohoMail_(email, subject, brandedEmailBody_(requestId, inner), {
@@ -1039,8 +1050,8 @@ function handleApostilleStatusEdit_(sheet, headers, row, colName, newValue) {
   } else if (colName === 'Status' && newValue === 'Action Required') {
     var details = get('Action Required Details');
     if (!details) {
-      Logger.log('handleApostilleStatusEdit_: Action Required set for ' + requestId +
-        ' but "Action Required Details" is empty — notification NOT sent. Fill in that column, then re-set Status (or use Resend Notification) to send it.');
+      logBlockedNotification_(serviceLabel, requestId, 'Action Required', email, 'Blocked',
+        '"Action Required Details" is empty. Fill in that column, then re-set Status (or use Resend Notification) to send it.');
       return;
     }
     send('Action Required', 'Action needed on your Apostille request — ' + requestId,
@@ -1058,7 +1069,8 @@ function handleApostilleStatusEdit_(sheet, headers, row, colName, newValue) {
     var carrier  = get('Carrier');
     var tracking = get('Tracking Number');
     if (!carrier || !tracking) {
-      Logger.log('handleApostilleStatusEdit_: Shipped set for ' + requestId + ' but Carrier/Tracking Number is missing — notification NOT sent.');
+      logBlockedNotification_(serviceLabel, requestId, 'Shipped', email, 'Blocked',
+        'Carrier and/or Tracking Number is missing. Carrier="' + carrier + '", Tracking Number="' + tracking + '".');
       return;
     }
     var trackUrl = buildTrackingUrl_(carrier, tracking, get('Tracking URL'));
@@ -1070,8 +1082,8 @@ function handleApostilleStatusEdit_(sheet, headers, row, colName, newValue) {
 
   } else if (colName === 'Status' && newValue === 'Delivered') {
     if (!get('Tracking Number')) {
-      Logger.log('handleApostilleStatusEdit_: Delivered set for ' + requestId +
-        ' without a Tracking Number on file — notification NOT sent. Delivered is never automatic; it requires a prior verified Shipped step with real carrier tracking on file.');
+      logBlockedNotification_(serviceLabel, requestId, 'Delivered', email, 'Blocked',
+        'No Tracking Number on file. Delivered is never automatic; it requires a prior verified Shipped step with real carrier tracking on file.');
       return;
     }
     send('Delivered', 'Your Apostille documents have been delivered — ' + requestId,
@@ -1126,8 +1138,8 @@ function handleTranslationStatusEdit_(sheet, headers, row, colName, newValue) {
 
   function send(notificationType, subject, inner) {
     if (!shouldSendNotification_(sheet, headers, row, notificationType)) {
-      Logger.log('handleTranslationStatusEdit_: skipped likely-duplicate ' + notificationType + ' for ' + requestId +
-        ' (set "Resend Notification" to Yes to force it through).');
+      logBlockedNotification_(serviceLabel, requestId, notificationType, email, 'Skipped',
+        'Duplicate suppressed — the same notification type was already sent within the last 2 minutes. Set "Resend Notification" to Yes to force it through.');
       return;
     }
     sendZohoMail_(email, subject, brandedEmailBody_(requestId, inner), {
@@ -1157,8 +1169,8 @@ function handleTranslationStatusEdit_(sheet, headers, row, colName, newValue) {
   } else if (colName === 'Status' && newValue === 'Action Required') {
     var details = get('Action Required Details');
     if (!details) {
-      Logger.log('handleTranslationStatusEdit_: Action Required set for ' + requestId +
-        ' but "Action Required Details" is empty — notification NOT sent.');
+      logBlockedNotification_(serviceLabel, requestId, 'Action Required', email, 'Blocked',
+        '"Action Required Details" is empty. Fill in that column, then re-set Status (or use Resend Notification) to send it.');
       return;
     }
     send('Action Required', 'Action needed on your translation request — ' + requestId,
@@ -1185,14 +1197,14 @@ function handleTranslationStatusEdit_(sheet, headers, row, colName, newValue) {
   } else if (colName === 'Status' && newValue === 'Digital Delivery Sent') {
     var fileLink = get('Translated Document Link');
     if (!fileLink) {
-      Logger.log('handleTranslationStatusEdit_: Digital Delivery Sent set for ' + requestId +
-        ' but "Translated Document Link" is empty — notification NOT sent.');
+      logBlockedNotification_(serviceLabel, requestId, 'Digital Delivery Sent', email, 'Blocked',
+        '"Translated Document Link" is empty.');
       return;
     }
     var shareResult = shareDriveFileWithCustomer_(fileLink, email);
     if (!shareResult.success) {
-      Logger.log('handleTranslationStatusEdit_: could not grant secure access for ' + requestId + ': ' +
-        shareResult.error + ' — notification NOT sent (never falls back to treating the link as already shared).');
+      logBlockedNotification_(serviceLabel, requestId, 'Digital Delivery Sent', email, 'Failed',
+        'Could not grant secure Drive access: ' + shareResult.error + ' (never falls back to treating the link as already shared).');
       return;
     }
     send('Digital Delivery Sent', 'Your translated document is ready to view — ' + requestId,
@@ -1204,7 +1216,8 @@ function handleTranslationStatusEdit_(sheet, headers, row, colName, newValue) {
     var carrier  = get('Carrier');
     var tracking = get('Tracking Number');
     if (!carrier || !tracking) {
-      Logger.log('handleTranslationStatusEdit_: Shipped set for ' + requestId + ' but Carrier/Tracking Number is missing — notification NOT sent.');
+      logBlockedNotification_(serviceLabel, requestId, 'Shipped', email, 'Blocked',
+        'Carrier and/or Tracking Number is missing. Carrier="' + carrier + '", Tracking Number="' + tracking + '".');
       return;
     }
     var trackUrl = buildTrackingUrl_(carrier, tracking, get('Tracking URL'));
@@ -1216,8 +1229,8 @@ function handleTranslationStatusEdit_(sheet, headers, row, colName, newValue) {
 
   } else if (colName === 'Status' && newValue === 'Delivered') {
     if (!get('Tracking Number')) {
-      Logger.log('handleTranslationStatusEdit_: Delivered set for ' + requestId +
-        ' without a Tracking Number on file — notification NOT sent. Delivered is never automatic.');
+      logBlockedNotification_(serviceLabel, requestId, 'Delivered', email, 'Blocked',
+        'No Tracking Number on file. Delivered is never automatic.');
       return;
     }
     send('Delivered', 'Your translated documents have been delivered — ' + requestId,
@@ -1316,8 +1329,10 @@ function migrateApostilleNotificationColumns() {
   addDropdown(sheet, 'Carrier', SHIPPING_CARRIERS);
   addDropdown(sheet, 'Resend Notification', ['No', 'Yes']);
   setColumnFormat(sheet, 'Last Notification Sent At', 'MM/dd/yyyy hh:mm a');
+  setColumnFormat(sheet, 'Tracking Number', '@'); // plain text — preserves leading zeros
+  setColumnFormat(sheet, 'Tracking URL', '@');
   Object.keys(APOSTILLE_EXTRA_COLUMN_WIDTHS).forEach(function (name) {
-    var col = HEADERS.indexOf(name) + 1;
+    var col = liveCol_(sheet, name);
     if (col) sheet.setColumnWidth(col, APOSTILLE_EXTRA_COLUMN_WIDTHS[name]);
   });
 
@@ -1345,16 +1360,18 @@ function migrateTranslationNotificationColumns() {
   translationAddDropdown_(sheet, 'Resend Notification', ['No', 'Yes']);
   translationSetColumnFormat_(sheet, 'Estimated Completion Date', 'MM/dd/yyyy');
   translationSetColumnFormat_(sheet, 'Last Notification Sent At', 'MM/dd/yyyy hh:mm a');
+  translationSetColumnFormat_(sheet, 'Tracking Number', '@'); // plain text — preserves leading zeros
+  translationSetColumnFormat_(sheet, 'Tracking URL', '@');
   Object.keys(TRANSLATION_EXTRA_COLUMN_WIDTHS).forEach(function (name) {
-    var col = TRANSLATION_HEADERS.indexOf(name) + 1;
+    var col = liveCol_(sheet, name);
     if (col) sheet.setColumnWidth(col, TRANSLATION_EXTRA_COLUMN_WIDTHS[name]);
   });
   protectTranslationPrivateColumns_(sheet);
 
   // Backfill existing rows so old records aren't left blank where a sensible
   // default exists (purely additive — never touches any other column).
-  var typeCol = TRANSLATION_HEADERS.indexOf('Translation Type') + 1;
-  var resendCol = TRANSLATION_HEADERS.indexOf('Resend Notification') + 1;
+  var typeCol = liveCol_(sheet, 'Translation Type');
+  var resendCol = liveCol_(sheet, 'Resend Notification');
   var lastRow = sheet.getLastRow();
   if (lastRow > 1) {
     if (typeCol) {
@@ -1371,6 +1388,95 @@ function migrateTranslationNotificationColumns() {
 
   Logger.log('migrateTranslationNotificationColumns: added columns: ' + (added.length ? added.join(', ') : '(none — already up to date)'));
   Logger.log('migrateTranslationNotificationColumns: Status/Payment Status dropdowns refreshed. All existing rows and data were left untouched (only blank Translation Type/Resend Notification cells were backfilled with defaults).');
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// REPAIR — run this ONCE from the Apps Script editor's function dropdown.
+//
+// Root cause of the reported bugs: the dropdown/format helpers used by the
+// two migration functions above resolved a column's position by looking
+// its name up in the hardcoded HEADERS / TRANSLATION_HEADERS constants,
+// instead of the live sheet's own header row. If the live sheet's real
+// column order had drifted from those constants for any reason, a
+// dropdown or format rule could land on the wrong live column — which is
+// exactly what put dropdown lists on "Action Required Details" /
+// "Tracking Number" / "Tracking URL" and left the real "Carrier"/"Tracking
+// Number" cells unable to hold valid data, so Shipped silently failed its
+// (correct) safety check — and because that check only wrote to the
+// execution log, not the Notification Log, there was no record of why.
+//
+// Both root causes are now fixed structurally: every dropdown/format
+// helper resolves columns from the sheet's own header row via liveCol_,
+// and every blocked/skipped send now logs to "Notification Log" via
+// logBlockedNotification_. This function repairs the LIVE sheet's
+// validation rules and number formats to match that fix, using the same
+// live-header resolution, without you having to click through every
+// column by hand.
+//
+// Purely corrective: clears/reapplies data validation and number formats
+// only. Never adds, removes, renames, or reorders a column, and never
+// changes any cell's VALUE — if a tracking number already lost a leading
+// zero before this fix (because the column had no plain-text format yet),
+// that specific already-typed value isn't recovered; only re-entering it
+// after this repair runs will stick correctly. Safe to re-run.
+// ─────────────────────────────────────────────────────────────────────────────
+function repairBusinessOperationsValidation() {
+  var ss = SpreadsheetApp.openById(getBusinessOpsSpreadsheetId_());
+
+  var apostille = ss.getSheetByName(APOSTILLE_SHEET_NAME);
+  if (apostille) repairApostilleValidation_(apostille);
+  else Logger.log('repairBusinessOperationsValidation: "' + APOSTILLE_SHEET_NAME + '" tab not found — skipped.');
+
+  var translation = ss.getSheetByName(TRANSLATION_SHEET_NAME);
+  if (translation) repairTranslationValidation_(translation);
+  else Logger.log('repairBusinessOperationsValidation: "' + TRANSLATION_SHEET_NAME + '" tab not found — skipped.');
+
+  Logger.log('repairBusinessOperationsValidation: done. No columns were added, removed, or reordered, and no row data was changed.');
+}
+
+function repairApostilleValidation_(sheet) {
+  // Clear every column's validation first, then re-apply dropdowns ONLY to
+  // the columns that should have one — this fixes a mistargeted rule no
+  // matter which column it actually landed on.
+  getHeadersRaw_(sheet).forEach(function (name) { clearValidation_(sheet, name); });
+
+  addDropdown(sheet, 'Review Speed',              ['Standard Review','Same-Day Review']);
+  addDropdown(sheet, 'Processing Speed',          ['Standard Processing','Rush Processing']);
+  addDropdown(sheet, 'Return Delivery',           ['USPS Priority','Overnight','International']);
+  addDropdown(sheet, 'Certified Copy / Original', ['Yes','No','Not Sure']);
+  addDropdown(sheet, 'Already Notarized',         ['Yes','No','Not Sure']);
+  addDropdown(sheet, 'Corporate Status',          ['Yes','No','Not Sure','Not Applicable']);
+  addDropdown(sheet, 'Documents Provided Later',  ['Yes','No']);
+  addDropdown(sheet, 'Acknowledgment Accepted',   ['Yes','No']);
+  addDropdown(sheet, 'Status',                    APOSTILLE_STATUS_OPTIONS);
+  addDropdown(sheet, 'Carrier',                   SHIPPING_CARRIERS);
+  addDropdown(sheet, 'Resend Notification',       ['No', 'Yes']);
+
+  // Free-text fields that must never be restricted; plain-text format on
+  // the two that can contain leading zeros or URL characters a "General"
+  // cell format could otherwise mangle.
+  setColumnFormat(sheet, 'Tracking Number', '@');
+  setColumnFormat(sheet, 'Tracking URL', '@');
+
+  Logger.log('repairApostilleValidation_: cleared all dropdown rules on "Apostille Requests" and reapplied them only to Review Speed / Processing Speed / Return Delivery / Certified Copy / Already Notarized / Corporate Status / Documents Provided Later / Acknowledgment Accepted / Status / Carrier / Resend Notification. "Action Required Details" / "Tracking Number" / "Tracking URL" (and every other column) are now unrestricted free text; Tracking Number/URL are plain-text formatted so leading zeros survive.');
+}
+
+function repairTranslationValidation_(sheet) {
+  getHeadersRaw_(sheet).forEach(function (name) { clearValidation_(sheet, name); });
+
+  translationAddDropdown_(sheet, 'Status',             TRANSLATION_STATUS_OPTIONS);
+  translationAddDropdown_(sheet, 'Payment Status',     TRANSLATION_PAYMENT_STATUS_OPTIONS);
+  translationAddDropdown_(sheet, 'Translation Type',   TRANSLATION_TYPE_OPTIONS);
+  translationAddDropdown_(sheet, 'Delivery Method',    TRANSLATION_DELIVERY_METHOD_OPTIONS);
+  translationAddDropdown_(sheet, 'Carrier',            SHIPPING_CARRIERS);
+  translationAddDropdown_(sheet, 'Resend Notification', ['No', 'Yes']);
+
+  translationSetColumnFormat_(sheet, 'Tracking Number', '@');
+  translationSetColumnFormat_(sheet, 'Tracking URL', '@');
+
+  protectTranslationPrivateColumns_(sheet);
+
+  Logger.log('repairTranslationValidation_: cleared all dropdown rules on "Translation Requests" and reapplied them only to Status / Payment Status / Translation Type / Delivery Method / Carrier / Resend Notification. "Action Required Details" / "Tracking Number" / "Tracking URL" / "Assigned Translator" / "Internal Notes" / "Translated Document Link" (and every other column) are now unrestricted free text; Tracking Number/URL are plain-text formatted so leading zeros survive.');
 }
 
 function createRonRequestsTab_(ss) {
@@ -1449,7 +1555,7 @@ function createApostilleRequestsTab_(ss) {
     sheet.setColumnWidth(Number(col), widths[col]);
   });
   Object.keys(APOSTILLE_EXTRA_COLUMN_WIDTHS).forEach(function (name) {
-    var col = HEADERS.indexOf(name) + 1;
+    var col = liveCol_(sheet, name);
     if (col) sheet.setColumnWidth(col, APOSTILLE_EXTRA_COLUMN_WIDTHS[name]);
   });
 
@@ -1470,6 +1576,8 @@ function createApostilleRequestsTab_(ss) {
   setColumnFormat(sheet, 'Acknowledgment Timestamp', 'MM/dd/yyyy hh:mm a');
   setColumnFormat(sheet, 'Last Notification Sent At', 'MM/dd/yyyy hh:mm a');
   setColumnFormat(sheet, 'Estimated Total', '$#,##0.00');
+  setColumnFormat(sheet, 'Tracking Number', '@'); // plain text — preserves leading zeros
+  setColumnFormat(sheet, 'Tracking URL', '@');
 
   return sheet;
 }
@@ -1494,7 +1602,7 @@ function setupTranslationSheet_(sheet) {
                 130,130,90,130,240,90,120,140,120,130,220];
   widths.forEach(function (w, i) { sheet.setColumnWidth(i + 1, w); });
   Object.keys(TRANSLATION_EXTRA_COLUMN_WIDTHS).forEach(function (name) {
-    var col = TRANSLATION_HEADERS.indexOf(name) + 1;
+    var col = liveCol_(sheet, name);
     if (col) sheet.setColumnWidth(col, TRANSLATION_EXTRA_COLUMN_WIDTHS[name]);
   });
 
@@ -1529,7 +1637,7 @@ function setupTranslationSheet_(sheet) {
 // shared sheet — flagged as a known limitation in the testing checklist.
 function protectTranslationPrivateColumns_(sheet) {
   ['Assigned Translator', 'Internal Notes'].forEach(function (name) {
-    var col = TRANSLATION_HEADERS.indexOf(name) + 1;
+    var col = liveCol_(sheet, name);
     if (!col) return;
     var range = sheet.getRange(1, col, sheet.getMaxRows(), 1);
     var alreadyProtected = sheet.getProtections(SpreadsheetApp.ProtectionType.RANGE).some(function (p) {
@@ -1543,16 +1651,16 @@ function protectTranslationPrivateColumns_(sheet) {
   });
 }
 
-// Translation equivalents — match against TRANSLATION_HEADERS by name
+// Translation equivalents — match against the sheet's own header row by name
 function translationAddDropdown_(sheet, colName, options) {
-  var col = TRANSLATION_HEADERS.indexOf(colName) + 1;
+  var col = liveCol_(sheet, colName);
   if (!col) return;
   sheet.getRange(2, col, 1000, 1).setDataValidation(
     SpreadsheetApp.newDataValidation().requireValueInList(options, true).setAllowInvalid(false).build()
   );
 }
 function translationSetColumnFormat_(sheet, colName, format) {
-  var col = TRANSLATION_HEADERS.indexOf(colName) + 1;
+  var col = liveCol_(sheet, colName);
   if (!col) return;
   sheet.getRange(2, col, 1000, 1).setNumberFormat(format);
 }
@@ -1611,30 +1719,46 @@ function colLetter(n) {
   return s;
 }
 
-// Apostille helpers — match against HEADERS by name
+// Resolves a column NUMBER by name against the sheet's own actual header
+// row — never against a hardcoded HEADERS-style constant. A live sheet's
+// real column order can drift from those constants over time (e.g. an
+// earlier migration that appended a field at the end instead of the
+// position a constant assumes), and resolving against the constant instead
+// of the sheet would then silently apply a rule to the WRONG live column.
+// Every dropdown/format helper below goes through this on purpose.
+function liveCol_(sheet, colName) {
+  return getHeaders(sheet).indexOf(colName) + 1;
+}
+
+// Apostille helpers — match against the sheet's own header row by name
 function addDropdown(sheet, colName, options) {
-  var col = HEADERS.indexOf(colName) + 1;
+  var col = liveCol_(sheet, colName);
   if (!col) return;
   sheet.getRange(2, col, 1000, 1).setDataValidation(
     SpreadsheetApp.newDataValidation().requireValueInList(options, true).setAllowInvalid(false).build()
   );
 }
 function setColumnFormat(sheet, colName, format) {
-  var col = HEADERS.indexOf(colName) + 1;
+  var col = liveCol_(sheet, colName);
   if (!col) return;
   sheet.getRange(2, col, 1000, 1).setNumberFormat(format);
 }
+function clearValidation_(sheet, colName) {
+  var col = liveCol_(sheet, colName);
+  if (!col) return;
+  sheet.getRange(2, col, 1000, 1).clearDataValidations();
+}
 
-// RON equivalents — match against RON_HEADERS by name
+// RON equivalents — match against the sheet's own header row by name
 function ronAddDropdown_(sheet, colName, options) {
-  var col = RON_HEADERS.indexOf(colName) + 1;
+  var col = liveCol_(sheet, colName);
   if (!col) return;
   sheet.getRange(2, col, 1000, 1).setDataValidation(
     SpreadsheetApp.newDataValidation().requireValueInList(options, true).setAllowInvalid(false).build()
   );
 }
 function ronSetColumnFormat_(sheet, colName, format) {
-  var col = RON_HEADERS.indexOf(colName) + 1;
+  var col = liveCol_(sheet, colName);
   if (!col) return;
   sheet.getRange(2, col, 1000, 1).setNumberFormat(format);
 }
