@@ -785,6 +785,18 @@ var NEVER_CUSTOMER_FACING_COLUMNS = [
   'Payment Exception Approved By', 'Payment Exception Approval Date', 'Assigned Translator'
 ];
 
+// Columns that must be EDIT-protected (not just kept out of emails) on
+// every operational sheet that has them — the four payment-exception
+// fields (owner-only approval must not be editable by anyone else) and
+// Last Valid Status itself (the validation engine's own source of truth
+// for what to revert to; if that cell can be freely edited by anyone, the
+// revert guarantee is worthless). Applied to BOTH Apostille and
+// Translation — a prior round only protected Translation's sheet.
+var EDIT_PROTECTED_COLUMNS = [
+  'Last Valid Status', 'Payment Exception Approved', 'Payment Exception Reason',
+  'Payment Exception Approved By', 'Payment Exception Approval Date'
+];
+
 var FIELD_MAP = {
   'Request ID':                  function (p, m) { return m.requestId;              },
   'Submission Date/Time':        function (p, m) { return m.submittedAt;            },
@@ -2385,6 +2397,8 @@ function createApostilleRequestsTab_(ss) {
   setColumnFormat(sheet, 'Estimated Completion Date', 'MM/dd/yyyy');
   setColumnFormat(sheet, 'Last Updated', 'MM/dd/yyyy hh:mm a');
 
+  protectPrivateColumns_(sheet, NEVER_CUSTOMER_FACING_COLUMNS.concat(EDIT_PROTECTED_COLUMNS));
+
   return sheet;
 }
 
@@ -2427,7 +2441,7 @@ function setupTranslationSheet_(sheet) {
   translationSetColumnFormat_(sheet, 'Digital Delivery Date', 'MM/dd/yyyy');
   translationSetColumnFormat_(sheet, 'Last Updated', 'MM/dd/yyyy hh:mm a');
 
-  protectPrivateColumns_(sheet, NEVER_CUSTOMER_FACING_COLUMNS);
+  protectPrivateColumns_(sheet, NEVER_CUSTOMER_FACING_COLUMNS.concat(EDIT_PROTECTED_COLUMNS));
 }
 
 function createTranslationRequestsTab_(ss) {
@@ -2589,6 +2603,7 @@ function repairApostilleValidation_(sheet) {
   setColumnFormat(sheet, 'Amount Paid', '$#,##0.00');
   setColumnFormat(sheet, 'Amount Refunded', '$#,##0.00');
   setColumnFormat(sheet, 'Balance Due', '$#,##0.00');
+  protectPrivateColumns_(sheet, NEVER_CUSTOMER_FACING_COLUMNS.concat(EDIT_PROTECTED_COLUMNS));
 }
 
 function repairTranslationValidation_(sheet) {
@@ -2615,7 +2630,7 @@ function repairTranslationValidation_(sheet) {
   translationSetColumnFormat_(sheet, 'Amount Paid', '$#,##0.00');
   translationSetColumnFormat_(sheet, 'Amount Refunded', '$#,##0.00');
   translationSetColumnFormat_(sheet, 'Balance Due', '$#,##0.00');
-  protectPrivateColumns_(sheet, NEVER_CUSTOMER_FACING_COLUMNS);
+  protectPrivateColumns_(sheet, NEVER_CUSTOMER_FACING_COLUMNS.concat(EDIT_PROTECTED_COLUMNS));
 }
 
 function repairRonValidation_(sheet) {
@@ -2659,7 +2674,11 @@ function sendAllTemplateTestEmails_(testEmailAddress) {
   var REF_RON = 'IS-RON-20261229-0417';
   var REF_GEN = 'IS-GEN-20261229-0417';
   var name = 'Jordan Ellis';
-  var payLink = 'https://invoice.stripe.com/i/acct_1NkSeal/inv_IS-AP-2026-00417';
+  // Deliberately NOT a realistic-looking production Stripe URL — this must
+  // be obviously non-payable at a glance when you inspect a test send.
+  // In production, every row's own real Payment Link column is used
+  // instead; nothing here is ever shared across customers.
+  var payLink = 'https://invoice.stripe.com/i/TEST-MODE-SAMPLE-DO-NOT-PAY-' + REF_AP;
 
   var templates = [
     ['Request Received', 'We received your request — ' + REF_AP, { headline: 'We&rsquo;ve Received Your Request', subtitle: 'Request Confirmation', firstName: name, service: 'Apostille Coordination', ref: REF_AP, status: 'New', bodyParagraphs: ['Thank you for choosing Ink &amp; Seal Notary Pros. We&rsquo;ve received your request and our team is beginning its review.'], preheader: 'We received your request.' }],
