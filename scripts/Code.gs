@@ -252,9 +252,42 @@ function createNotificationLogTab_(ss) {
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
-// DUPLICATE-NOTIFICATION GUARD
+// DUPLICATE-NOTIFICATION GUARD — PERMANENT, not time-windowed. Once a given
+// notification type has successfully sent for a given Request ID/Order
+// Number, it will never send again automatically, no matter how much time
+// passes or how many more edits touch that row. The only way to repeat it
+// is the explicit "Resend Notification" = Yes override, which is a
+// deliberate one-time action staff take on purpose — never automatic.
+//
+// The Notification Log tab (append-only, already the audit trail) is the
+// actual source of truth for "has this already been sent" — not a column
+// on the operational sheet — because a log entry can't be edited away by
+// an unrelated change to the row the way a "Last Notification Type" cell
+// could. "Last Notification Type"/"Last Notification Sent At" are kept as
+// plain at-a-glance display columns on the row; they are no longer what
+// gating decisions are based on.
 // ─────────────────────────────────────────────────────────────────────────────
-var NOTIFICATION_DEDUP_WINDOW_MS = 2 * 60 * 1000;
+function hasNotificationEverBeenSent_(requestId, notificationType) {
+  if (!requestId) return false;
+  try {
+    var ss = SpreadsheetApp.openById(getBusinessOpsSpreadsheetId_());
+    var logSheet = ss.getSheetByName(NOTIFICATION_LOG_SHEET_NAME);
+    if (!logSheet) return false;
+    var lastRow = logSheet.getLastRow();
+    if (lastRow < 2) return false;
+    var data = logSheet.getRange(2, 1, lastRow - 1, NOTIFICATION_LOG_HEADERS.length).getValues();
+    // Columns: Timestamp, Service, Request ID, Notification Type, Recipient, Subject, Result, Error
+    for (var i = 0; i < data.length; i++) {
+      if (String(data[i][2]) === String(requestId) && data[i][3] === notificationType && data[i][6] === 'Sent') {
+        return true;
+      }
+    }
+    return false;
+  } catch (err) {
+    Logger.log('hasNotificationEverBeenSent_ error (failing safe = treat as already sent): ' + err.toString());
+    return true; // if the log can't be read, refuse to send rather than risk a real duplicate
+  }
+}
 
 function shouldSendNotification_(sheet, headers, row, notificationType) {
   var resendColIdx = headers.indexOf('Resend Notification');
@@ -266,15 +299,10 @@ function shouldSendNotification_(sheet, headers, row, notificationType) {
     }
   }
 
-  var typeColIdx = headers.indexOf('Last Notification Type');
-  var atColIdx   = headers.indexOf('Last Notification Sent At');
-  if (typeColIdx !== -1 && atColIdx !== -1) {
-    var lastType = sheet.getRange(row, typeColIdx + 1).getValue();
-    var lastAt   = sheet.getRange(row, atColIdx + 1).getValue();
-    if (lastType === notificationType && Object.prototype.toString.call(lastAt) === '[object Date]') {
-      if ((Date.now() - lastAt.getTime()) < NOTIFICATION_DEDUP_WINDOW_MS) return false;
-    }
-  }
+  var idColIdx = headers.indexOf('Request ID');
+  if (idColIdx === -1) idColIdx = headers.indexOf('Order Number');
+  var requestId = idColIdx !== -1 ? sheet.getRange(row, idColIdx + 1).getValue() : '';
+  if (hasNotificationEverBeenSent_(requestId, notificationType)) return false;
   return true;
 }
 
@@ -2497,8 +2525,30 @@ function migrateApostilleNotificationColumns() {
   var lastRow = sheet.getLastRow();
   if (lastRow >= 2) {
     var headers = getHeaders(sheet);
+
+    // Payment Status never existed on Apostille before this migration, so
+    // a flat "Unpaid" default would be factually wrong for any historical
+    // order that's already Processing/Shipped/Delivered/Completed — it was
+    // obviously paid under the old, untracked system. Default those rows
+    // to "Paid" instead, and only truly-earlier-stage rows to "Unpaid".
+    var statusColForBackfill = headers.indexOf('Status') + 1;
+    var paymentStatusCol = headers.indexOf('Payment Status') + 1;
+    if (statusColForBackfill && paymentStatusCol) {
+      var statusValsForBackfill = sheet.getRange(2, statusColForBackfill, lastRow - 1, 1).getValues();
+      var paymentVals = sheet.getRange(2, paymentStatusCol, lastRow - 1, 1).getValues();
+      var paymentChanged = false;
+      for (var k = 0; k < paymentVals.length; k++) {
+        if (!paymentVals[k][0]) {
+          var existingStatus = String(statusValsForBackfill[k][0] || '').trim();
+          paymentVals[k][0] = APOSTILLE_PAID_GATED_STATUSES.indexOf(existingStatus) !== -1 ? 'Paid' : 'Unpaid';
+          paymentChanged = true;
+        }
+      }
+      if (paymentChanged) sheet.getRange(2, paymentStatusCol, lastRow - 1, 1).setValues(paymentVals);
+    }
+
     [
-      ['Payment Status', 'Unpaid'], ['Quote Approval', 'Pending'],
+      ['Quote Approval', 'Pending'],
       ['Payment Exception Approved', 'No'], ['Resend Notification', 'No']
     ].forEach(function (pair) {
       var col = headers.indexOf(pair[0]) + 1;
